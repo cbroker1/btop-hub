@@ -128,7 +128,7 @@ func (a amdGPU) describe() string {
 func New() (Collector, error) {
 	c := &linux{buf: make([]byte, 0, 64<<10), sources: map[string]string{}}
 	c.sources["cpu"] = "/proc/stat (per logical processor jiffies)"
-	c.sources["mem"] = "/proc/meminfo (used = MemTotal - MemAvailable, cached = Cached, free = MemFree)"
+	c.sources["mem"] = "/proc/meminfo (used = MemTotal - MemAvailable, and with a shared-memory GPU at least MemTotal - MemFree - unmapped cache - Buffers - SReclaimable; cached = Cached, free = MemFree)"
 	c.sources["swap"] = "/proc/meminfo (SwapTotal, SwapFree)"
 	c.sources["disk_io"] = "/proc/diskstats (whole physical disks)"
 	c.sources["disk_space"] = "statfs(/)"
@@ -963,16 +963,47 @@ func parseMeminfo(b []byte) map[string]int64 {
 	return m
 }
 
+// unifiedMem: the primary GPU works out of system memory (an AMD APU, GPUInfo.Shared), so the
+// page shows one memory pool for CPU and GPU.
+func (c *linux) unifiedMem() bool {
+	return c.nv == nil && len(c.amd) > 0 && c.amd[0].gtt
+}
+
+// memUsed is memory in use from /proc/meminfo: MemTotal - MemAvailable. On a unified-memory
+// machine it also counts file pages some process has mapped (Mapped). MemAvailable treats those
+// as reclaimable cache, but there the GPU may be reading them in place: a model server that maps
+// its weights file (Halogen on the Z13 keeps ~62 GiB of weights that way) shows up only as
+// "cached", and evicting those pages stalls the GPU instead of freeing anything. So unified
+// counts as reclaimable only the cache no process maps (Cached - Shmem - Mapped), Buffers and
+// SReclaimable, and never reports less than total - available.
+func memUsed(m map[string]int64, unified bool) (int64, bool) {
+	total, okT := m["MemTotal"]
+	avail, okA := m["MemAvailable"]
+	if !okT || !okA {
+		return 0, false
+	}
+	used := total - avail
+	if !unified {
+		return used, true
+	}
+	free, okF := m["MemFree"]
+	cached, okC := m["Cached"]
+	mapped, okM := m["Mapped"]
+	if !okF || !okC || !okM {
+		return used, true
+	}
+	reclaim := max(0, cached-m["Shmem"]-mapped) + m["Buffers"] + m["SReclaimable"]
+	return min(total, max(used, total-free-reclaim)), true
+}
+
 func (c *linux) collectMem(s *proto.Sample) {
 	b := c.read("/proc/meminfo")
 	if b == nil {
 		return
 	}
 	m := parseMeminfo(b)
-	total, okT := m["MemTotal"]
-	avail, okA := m["MemAvailable"]
-	if okT && okA {
-		s.MemUsed = proto.I64(total - avail)
+	if used, ok := memUsed(m, c.unifiedMem()); ok {
+		s.MemUsed = proto.I64(used)
 	}
 	if v, ok := m["Cached"]; ok {
 		s.MemCached = proto.I64(v)

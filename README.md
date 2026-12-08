@@ -143,7 +143,10 @@ memory clock (hwmon `mclk` on a discrete card; on an APU, the UCLK in its `gpu_m
 the fan speed in rpm where the laptop's firmware reports a `gpu_fan` (ASUS laptops such as the Z13). An
 APU's VRAM is only the firmware carve-out (512 MiB on the Z13 at its BIOS minimum) while the GPU works out of system
 RAM mapped through GTT, so for an integrated AMD GPU the pane shows **GPU mem**: VRAM + GTT, used and total. GTT
-is ordinary system RAM, so it is also counted in the MEM readout: the two overlap and should not be added. An
+is ordinary system RAM, so it is also counted in the MEM readout: the two overlap and should not be added. GPU mem
+does not include files the GPU reads in place: a model server that maps its weights file (Halogen does) holds those
+pages as file cache, which Linux counts as available. So on such a machine MEM's "used" also counts file cache that a
+process has mapped, and leaves out only the cache nobody maps; elsewhere it is MemTotal - MemAvailable, as in btop. An
 integrated GPU is recognised by its `gpu_metrics` table layout (else by a carve-out of 4 GiB or less), and named from
 libdrm's `amdgpu.ids` or the CPU's "w/ Radeon ..." name, since APUs have no `product_name`. Its power is the APU's
 PPT, which covers CPU and GPU together, so the pane labels it "package".

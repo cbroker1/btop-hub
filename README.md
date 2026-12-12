@@ -288,6 +288,10 @@ curl -fsSLo btop-agent http://192.168.1.74:28677/dist/btop-agent-linux-amd64 && 
   0x59800 as Linux's k10temp does: one IOCTL a second, made while holding the `Access_PCI` mutex that programs
   reading those registers share. The module is embedded in the agent as published, signed
   (`internal/collect/pawnio`, LGPL-2.1).
+- **Driver updates.** Updating or resetting the NVIDIA driver while the agent runs leaves its NVML session dead
+  (every read fails, though `nvidia-smi` still works). After three samples in which no GPU answers, the agent
+  unloads NVML, loads it again and finds the same GPUs, retrying every 10 s until the driver is back; the GPU
+  graphs are blank only for that gap, and `agent.log` (or the journal) notes the reopen.
 
 ## Security
 

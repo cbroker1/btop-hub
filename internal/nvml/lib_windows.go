@@ -29,6 +29,8 @@ func loadLibrary() (uintptr, error) {
 	return 0, err
 }
 
+func freeLibrary(h uintptr) { _ = windows.FreeLibrary(windows.Handle(h)) }
+
 func symbol(h uintptr, name string) (uintptr, error) {
 	return windows.GetProcAddress(windows.Handle(h), name)
 }

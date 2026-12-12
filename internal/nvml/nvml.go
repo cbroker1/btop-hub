@@ -46,10 +46,12 @@ func Open() (*Lib, error) {
 	}
 	for _, need := range []string{"nvmlInit_v2", "nvmlDeviceGetCount_v2", "nvmlDeviceGetHandleByIndex_v2"} {
 		if l.fns[need] == 0 {
+			freeLibrary(h)
 			return nil, fmt.Errorf("nvml: missing %s", need)
 		}
 	}
 	if err := l.check("nvmlInit_v2"); err != nil {
+		freeLibrary(h)
 		return nil, err
 	}
 	return l, nil
@@ -277,9 +279,16 @@ func (l *Lib) PcieThroughput(d Device, counter int) (uint32, error) {
 	return l.getU32("nvmlDeviceGetPcieThroughput", uintptr(d), uintptr(counter))
 }
 
-// Close shuts NVML down.
+// Close shuts NVML down and unloads the library, so a later Open loads the DLL or .so afresh
+// (after a driver update, the copy already in memory no longer matches the kernel driver).
+// Nothing may call l afterwards.
 func (l *Lib) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	_ = l.check("nvmlShutdown")
+	l.fns = map[string]uintptr{}
+	if l.handle != 0 {
+		freeLibrary(l.handle)
+		l.handle = 0
+	}
 }

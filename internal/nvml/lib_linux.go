@@ -17,6 +17,8 @@ func loadLibrary() (uintptr, error) {
 	return 0, err
 }
 
+func freeLibrary(h uintptr) { _ = purego.Dlclose(h) }
+
 func symbol(h uintptr, name string) (uintptr, error) { return purego.Dlsym(h, name) }
 
 func call(fn uintptr, args ...uintptr) uintptr {

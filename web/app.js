@@ -17,6 +17,7 @@ const gpuHot = (gin, gs) => gs.t != null && (gin.thr ? !!gs.hot : gs.t >= ALERT.
 // Disk model aliases: reported model string -> display name, for drives that report a bare part number.
 const DISK_ALIAS = {
   'MTFDKBK1T0QGN-1BN1AABGA': 'Micron 2500', // the Z13's 1 TB M.2 2230
+  'INTEL SSDPEKKW512G7': 'Intel 600p',       // the GPU rig's 512 GB
 };
 const OFFLINE_MS = 5000; // a pane is offline after this long without a sample
 
@@ -117,13 +118,15 @@ const hubNow = () => Date.now() + clockOffset;
 // panes draw cpu, gu, gm, mu, mc, dr, dw, nr and nt; the detail overlay uses the rest too.
 const SERIES = ['t', 'mu', 'mc', 'su', 'cu', 'dr', 'dw', 'nr', 'nt', 'cf', 'ct'];
 const GPU_SERIES = ['gu', 'gm', 'gt', 'gp', 'gck', 'gmk', 'gtx', 'grx'];
+const DISK_SERIES = ['dkr', 'dkw']; // per disk read and write, same order as info.disks
 function makeMachine(j) {
   const info = j.info || {};
-  const T = info.threads || 0, G = (info.gpus || []).length;
+  const T = info.threads || 0, G = (info.gpus || []).length, D = (info.disks || []).length;
   const m = {
     id: j.id, name: j.name, info, connected: !!j.connected, lastT: 0, last: null,
-    T, G, n: 0, cpu: new Uint16Array(CAP_N * Math.max(T, 1)),
+    T, G, D, n: 0, cpu: new Uint16Array(CAP_N * Math.max(T, 1)),
   };
+  for (const k of DISK_SERIES) m[k] = Array.from({ length: D }, () => new Float64Array(CAP_N));
   for (const k of SERIES) m[k] = new Float64Array(CAP_N);
   for (const k of GPU_SERIES) m[k] = Array.from({ length: G }, () => new Float64Array(CAP_N));
   return m;
@@ -136,6 +139,7 @@ function compact(m) {
   for (const s of SERIES) m[s].copyWithin(0, k, m.n);
   m.cpu.copyWithin(0, k * m.T, m.n * m.T);
   for (const s of GPU_SERIES) for (const a of m[s]) a.copyWithin(0, k, m.n);
+  for (const s of DISK_SERIES) for (const a of m[s]) a.copyWithin(0, k, m.n);
   m.n -= k;
 }
 const num = v => (v === undefined || v === null ? NaN : v);
@@ -155,6 +159,10 @@ function push(m, s) {
   }
   m.mu[i] = num(s.mu); m.mc[i] = num(s.mc); m.su[i] = num(s.su); m.cu[i] = num(s.cu);
   m.dr[i] = num(s.dr); m.dw[i] = num(s.dw);
+  for (let d = 0; d < m.D; d++) {
+    const ds = (s.dk && s.dk[d]) || {};
+    m.dkr[d][i] = num(ds.r); m.dkw[d][i] = num(ds.w);
+  }
   m.nr[i] = num(s.nr); m.nt[i] = num(s.nt);
   m.cf[i] = num(s.cf); m.ct[i] = num(s.ct);
   m.last = s;
@@ -162,7 +170,8 @@ function push(m, s) {
 }
 
 function sameShape(a, b) {
-  return (a.threads || 0) === (b.threads || 0) && (a.gpus || []).length === (b.gpus || []).length;
+  return (a.threads || 0) === (b.threads || 0) && (a.gpus || []).length === (b.gpus || []).length &&
+    (a.disks || []).length === (b.disks || []).length;
 }
 
 // ---- Loading -------------------------------------------------------------------------------
@@ -280,6 +289,24 @@ function uptime(sec) {
 }
 function freq(mhz) { return mhz >= 1000 ? (mhz / 1000).toFixed(1) + ' GHz' : Math.round(mhz) + ' MHz'; }
 function link(bps) { return bps >= 1e9 ? 'link ' + +(bps / 1e9).toFixed(1) + ' Gbps' : 'link ' + Math.round(bps / 1e6) + ' Mbps'; }
+// A disk's marketing size from its bytes: "4T", "2T", "512G".
+function diskSize(b) {
+  if (!(b > 0)) return '';
+  const t = b / 1e12;
+  return t >= 0.95 ? (t >= 10 ? Math.round(t) : +t.toFixed(t % 1 < 0.05 || t % 1 > 0.95 ? 0 : 1)) + 'T' : Math.round(b / 1e9) + 'G';
+}
+const diskName = d => DISK_ALIAS[d.model] || shortModel(d.model).replace(/^Samsung\s+/i, '') || d.dev || 'disk';
+// The model line under DISK: the system disk's model and bus, or with several disks as many of
+// their names and sizes as fit.
+function diskModelLine(info) {
+  const d = info.disk || {}, ds = info.disks || [];
+  const one = [DISK_ALIAS[d.model] || shortModel(d.model), d.bus].filter(Boolean).join(' · ');
+  if (ds.length < 2) return one;
+  const bus = ds.every(x => x.bus && x.bus === ds[0].bus) ? ds[0].bus : 'disks';
+  const sizes = ds.map(x => diskSize(x.size)).filter(Boolean);
+  return fit(0, ds.map(diskName).join(' · '), `${ds.length} ${bus} · ${sizes.join(' · ')}`,
+    `${ds.length} ${bus} ${sizes.join(' ')}`, `${ds.length} ${bus}`);
+}
 function shortModel(s) {
   return (s || '').replace(/\bSSD\b/i, '').replace(/\s+\d+(\.\d+)?\s*(GB|TB|G|T)\s*$/i, '').replace(/\s+/g, ' ').trim();
 }
@@ -324,6 +351,7 @@ function aggregate(m, now) {
     gu: m.gu.map(() => stat(80)), gm: m.gm.map(() => stat(80)),
     mu: stat(80), mc: stat(80), dr: stat(80), dw: stat(80), nr: stat(80), nt: stat(80),
     dr2: stat(160), dw2: stat(160),
+    dk: m.dkr.map(() => ({ r: stat(80), w: stat(80), r2: stat(160), w2: stat(160), peakR: NaN, peakW: NaN })),
     peakRx: NaN, peakTx: NaN, peakDr: NaN, peakDw: NaN,
   };
   let i = 0;
@@ -332,10 +360,11 @@ function aggregate(m, now) {
   // The busiest slot of each throughput series: sums over fixed BUSY_MS slots of the hub's clock. A
   // slot still filling (or with samples missing) is divided by a full slot's count, so the scale
   // only rises while a burst arrives and never overshoots.
-  const SER = [m.dr, m.dw, m.nr, m.nt], slotSum = [0, 0, 0, 0], busy = [0, 0, 0, 0];
+  const SER = [m.dr, m.dw, m.nr, m.nt, ...m.dkr, ...m.dkw], NS = SER.length;
+  const slotSum = new Array(NS).fill(0), busy = new Array(NS).fill(0);
   let slot = -1, slotN = 0;
   const closeSlot = () => {
-    for (let q = 0; q < 4; q++) { const v = slotSum[q] / Math.max(slotN, BUSY_N); if (v > busy[q]) busy[q] = v; slotSum[q] = 0; }
+    for (let q = 0; q < NS; q++) { const v = slotSum[q] / Math.max(slotN, BUSY_N); if (v > busy[q]) busy[q] = v; slotSum[q] = 0; }
     slotN = 0;
   };
   for (; i < m.n; i++) {
@@ -344,7 +373,7 @@ function aggregate(m, now) {
     const sl = Math.floor(t / BUSY_MS);
     if (sl !== slot) { closeSlot(); slot = sl; }
     slotN++;
-    for (let q = 0; q < 4; q++) { const v = SER[q][i]; if (v === v) slotSum[q] += v; }
+    for (let q = 0; q < NS; q++) { const v = SER[q][i]; if (v === v) slotSum[q] += v; }
     while (col < 79 && t >= E[col + 1]) col++;
     while (col2 < 159 && t >= E2[col2 + 1]) col2++;
     if (m.cpu[i * T] !== 0xffff && T) {
@@ -358,6 +387,12 @@ function aggregate(m, now) {
     for (let g = 0; g < m.G; g++) { addTo(a.gu[g], col, m.gu[g][i]); addTo(a.gm[g], col, m.gm[g][i]); }
     addTo(a.mu, col, m.mu[i]); addTo(a.mc, col, m.mc[i]); addTo(a.dr, col, m.dr[i]); addTo(a.dw, col, m.dw[i]);
     addTo(a.dr2, col2, m.dr[i]); addTo(a.dw2, col2, m.dw[i]);
+    for (let d = 0; d < m.D; d++) {
+      const k = a.dk[d], r = m.dkr[d][i], w = m.dkw[d][i];
+      addTo(k.r, col, r); addTo(k.w, col, w); addTo(k.r2, col2, r); addTo(k.w2, col2, w);
+      if (r === r && !(r <= k.peakR)) k.peakR = r;
+      if (w === w && !(w <= k.peakW)) k.peakW = w;
+    }
     addTo(a.nr, col, m.nr[i]); addTo(a.nt, col, m.nt[i]);
     if (m.nr[i] === m.nr[i] && !(m.nr[i] <= a.peakRx)) a.peakRx = m.nr[i];
     if (m.nt[i] === m.nt[i] && !(m.nt[i] <= a.peakTx)) a.peakTx = m.nt[i];
@@ -368,6 +403,7 @@ function aggregate(m, now) {
   // Full-scale values of the throughput strips.
   a.sDr = stripCeil(a.dr, busy[0], DISK_FLOOR); a.sDw = stripCeil(a.dw, busy[1], DISK_FLOOR);
   a.sNr = stripCeil(a.nr, busy[2], NET_FLOOR); a.sNt = stripCeil(a.nt, busy[3], NET_FLOOR);
+  a.dk.forEach((k, d) => { k.sR = stripCeil(k.r, busy[4 + d], DISK_FLOOR); k.sW = stripCeil(k.w, busy[4 + m.D + d], DISK_FLOOR); });
   return a;
 }
 
@@ -379,11 +415,11 @@ const unifiedMem = info => !!(((info && info.gpus) || [])[0] || {}).shared;
 
 // Machines whose GPU blocks have no VRAM strip: the readout's VRAM line, bar and free line sit right
 // under pcie (Carl's choice for the gaming rig, 2026-11-15).
-const VRAM_INLINE = new Set(['gaming-rig']);
+const VRAM_INLINE = new Set(['gaming-rig', 'gpurig']); // gpurig: room for a row per disk (2026-12-17)
 // Machines whose further GPUs' load graphs and memory graph are drawn at 70% height (the same day).
 // A further GPU's readout drops its "free" line and is drawn smaller to match, so its 7 lines end
 // where its graph does.
-const SMALL_GRAPHS = new Set(['gaming-rig']);
+const SMALL_GRAPHS = new Set(['gaming-rig', 'gpurig']);
 // A GPU load graph without a VRAM strip under it is as tall as the full readout (GPU, name, power,
 // clock, pcie, VRAM, bar, free), so its bottom lines up with the "free" line in every pane.
 const GPU_ROWS = 8, SMALL_GPU_ROWS = 5.5;
@@ -405,18 +441,26 @@ function paneRows(m) {
   };
   L.memG = small ? 3.5 : 5;  // memory graph rows
   L.memH = small ? 5 : 6;    // memory block rows: its readout lines and a gap row
+  // Disk block: one disk is 8 rows (DISK, bar, model, read, write, peak, scale, gap); several
+  // mounted disks get 4 rows each (DISK mount, bar, model, its rates) beside a graph of their own,
+  // then a gap.
+  L.disks = paneDisks(m.info);
+  L.diskH = L.disks.length > 1 ? 4 * L.disks.length + 1 : 8;
   if (G > 0) {
     if (unifiedMem(m.info)) { L.gpus.push({ g: 0, top: r, util: GPU_ROWS, h: GPU_ROWS + 1 }); r += GPU_ROWS + 1; } // memory is shown once, in MEM
     else full(0, 8);
   }
+  // Further GPUs get the same readout as the first when all of them fit with the network strip
+  // keeping 5 rows (its readout's NET, address, download, upload and peak lines); else all get the
+  // compact 4-row one, so cards of one kind look alike and none is dropped for want of room.
+  const n = G - 1, fullH = VRAM_INLINE.has(m.id) ? (small ? SMALL_GPU_ROWS : GPU_ROWS) + 1 : 9;
+  const allFull = r + n * fullH + L.memH + L.diskH + 5 <= 61;
   for (let g = 1; g < G; g++) {
-    // Further GPUs get the same readout as the first while the network strip keeps 5 rows (its
-    // readout's NET, address, download, upload and peak lines); else the compact 4-row one.
-    if (r + 9 + L.memH + 8 + 5 <= 61) full(g, 5);
-    else if (r + 4 + L.memH + 8 + 6 <= 61) { L.gpus.push({ g, top: r, util: 3, h: 4, compact: true }); r += 4; }
+    if (allFull) full(g, 5);
+    else if (r + 4 + L.memH + L.diskH + 5 <= 61) { L.gpus.push({ g, top: r, util: 3, h: 4, compact: true }); r += 4; }
   }
   L.mem = r; r += L.memH;
-  L.disk = r; r += 8;
+  L.disk = r; r += L.diskH;
   L.net = r; L.netRows = 61 - r;
   return L;
 }
@@ -727,17 +771,34 @@ function drawPane(m, now) {
 
   // Disk I/O, as the network: reads up from the centre line, writes down, each on its own linear
   // scale that follows the activity (a.sDr, a.sDw), both on the green disk ramp, in half-column bins.
-  const DH = 3.5, dmid = L.disk + DH;
+  if (L.disks.length > 1) {
+    // One graph per disk beside its 4 rows, 3.5 rows tall, each on its own scale.
+    L.disks.forEach((x, j) => {
+      const k = a.dk[x.i], top = L.disk + 4 * j, bot = top + 3.5, h = 1.75, mid = top + h;
+      if (!k) return;
+      const has = c => k.r.cnt[c] > 0 || k.w.cnt[c] > 0;
+      stripBg(top, bot, has);
+      for (let q = 0; q < 2 * GW; q++) {
+        if (k.r2.cnt[q]) areaCol(q / 2, mid, -1, h, mean(k.r2, q) / k.sR, k.r2.max[q] / k.sR, 'disk', 0.5);
+        if (k.w2.cnt[q]) areaCol(q / 2, mid, 1, h, mean(k.w2, q) / k.sW, k.w2.max[q] / k.sW, 'disk', 0.5);
+      }
+      edgeRules(top, bot, has);
+      ylabel(scaleTick(k.sR), top, top, bot);
+      ylabel(scaleTick(k.sW), bot, top, bot);
+    });
+  } else {
+  const DB = L.disk + L.diskH - 1, DH = (L.diskH - 1) / 2, dmid = L.disk + DH;
   const hasDisk = c => a.dr.cnt[c] > 0 || a.dw.cnt[c] > 0;
-  stripBg(L.disk, L.disk + 7, hasDisk);
+  stripBg(L.disk, DB, hasDisk);
   for (let k = 0; k < 2 * GW; k++) {
     if (a.dr2.cnt[k]) areaCol(k / 2, dmid, -1, DH, mean(a.dr2, k) / a.sDr, a.dr2.max[k] / a.sDr, 'disk', 0.5);
     if (a.dw2.cnt[k]) areaCol(k / 2, dmid, 1, DH, mean(a.dw2, k) / a.sDw, a.dw2.max[k] / a.sDw, 'disk', 0.5);
   }
-  edgeRules(L.disk, L.disk + 7, hasDisk);
-  ylabel(scaleTick(a.sDr), L.disk, L.disk, L.disk + 7);
-  ylabel('0', dmid, L.disk, L.disk + 7);
-  ylabel(scaleTick(a.sDw), L.disk + 7, L.disk, L.disk + 7);
+  edgeRules(L.disk, DB, hasDisk);
+  ylabel(scaleTick(a.sDr), L.disk, L.disk, DB);
+  ylabel('0', dmid, L.disk, DB);
+  ylabel(scaleTick(a.sDw), DB, L.disk, DB);
+  }
 
   // Network: download up from the centre line, upload down, each on its own scale (a.sNr, a.sNt).
   const NR = L.netRows, half = NR / 2, mid = L.net + half;
@@ -761,7 +822,7 @@ function drawPane(m, now) {
   drawCPU(m, info, s, L);
   for (const G of L.gpus) drawGPU(m, info, s, G);
   drawMem(info, s, L.mem, L.memH - 1);
-  drawDisk(info, s, a, L.disk);
+  drawDisk(info, s, a, L.disk, L.disks);
   drawNet(info, s, a, L.net, NR);
   ctx.globalAlpha = 1;
 }
@@ -932,7 +993,29 @@ function drawMem(info, s, r, lines) { // lines: readout rows the block has
 // The full-scale values of a strip's two halves, beside the 5-glyph "scale" label.
 const scalePair = (up, down) => fit(5, `▼ ${rate(up)} · ▲ ${rate(down)}`, `▼ ${rate(up)} ▲ ${rate(down)}`, `${scaleTick(up)} / ${scaleTick(down)}`);
 
-function drawDisk(info, s, a, r) {
+// The disks that get rows of their own in the pane: every mounted disk, when there are several.
+function paneDisks(info) {
+  const ds = ((info && info.disks) || []).map((x, i) => ({ ...x, i })).filter(x => x.mount && x.fsSize > 0);
+  return ds.length > 1 ? ds : [];
+}
+function drawDisk(info, s, a, r, ds) {
+  if (ds.length > 1) {
+    for (const x of ds) {
+      const f = x.used / x.fsSize, alert = f * 100 >= ALERT.diskPct;
+      const right = `${pct(f)} of ${size(x.fsSize)}`, name = x.mount === '/' ? 'root' : x.mount;
+      const label = fit(glyphs(right), 'DISK ' + name, name);
+      text(RX, r, label, C.text, true);
+      if (alert) badge(RX + glyphs(label) + 1, r, pct(f));
+      textR(REND, r, right, C.text);
+      bar(RX, REND, r + 1, [[f, alert ? C.alert : C.fill]]);
+      text(RX, r + 2, [DISK_ALIAS[x.model] || shortModel(x.model), x.bus].filter(Boolean).join(' · '), C.dim);
+      const ks = (s.dk && s.dk[x.i]) || {}, rr = rate(num(ks.r)), ww = rate(num(ks.w));
+      text(RX, r + 3, '▼', C.disk); text(RX + 2, r + 3, rr, C.text);
+      textR(REND, r + 3, ww, C.text); text(REND - glyphs(ww) - 2, r + 3, '▲', C.disk);
+      r += 4;
+    }
+    return;
+  }
   const d = info.disk || {}, label = 'DISK ' + (d.label || '');
   const used = num(s.du), tot = num(s.dt), f = used / tot;
   const alert = f * 100 >= ALERT.diskPct;
@@ -940,8 +1023,7 @@ function drawDisk(info, s, a, r) {
   if (alert) badge(RX + glyphs(label) + 1, r, pct(f));
   textR(REND, r, isFinite(f) ? `${pct(f)} of ${size(tot)}` : 'n/a', C.text);
   bar(RX, REND, r + 1, isFinite(f) ? [[f, alert ? C.alert : C.fill]] : []);
-  const model = [DISK_ALIAS[d.model] || shortModel(d.model), d.bus].filter(Boolean).join(' · ');
-  text(RX, r + 2, model, C.dim);
+  text(RX, r + 2, diskModelLine(info), C.dim);
   text(RX, r + 3, '▼', C.disk); text(RX + 2, r + 3, 'read', C.text); textR(REND, r + 3, rate(num(s.dr)), C.text, true);
   text(RX, r + 4, '▲', C.disk); text(RX + 2, r + 4, 'write', C.text); textR(REND, r + 4, rate(num(s.dw)), C.text, true);
   text(RX, r + 5, 'peak', C.dim);
@@ -1086,7 +1168,7 @@ function partAt(m, r) {
   const L = paneRows(m);
   for (const G of L.gpus) if (r >= G.top && r < G.top + G.h) return { kind: 'gpu', g: G.g };
   if (r >= L.mem && r < L.mem + L.memH) return { kind: 'mem' };
-  if (r >= L.disk && r < L.disk + 8) return { kind: 'disk' };
+  if (r >= L.disk && r < L.disk + L.diskH) return { kind: 'disk' };
   if (r >= L.net && r < 62) return { kind: 'net' };
   return { kind: null };
 }
@@ -1248,11 +1330,17 @@ const DETAIL = {
       ['read in the last ' + spanText(), dr.n ? size(dr.sum) : 'n/a', '', ''],
       ['written in the last ' + spanText(), dw.n ? size(dw.sum) : 'n/a', '', ''],
     ];
+    for (const x of (info.disks || []).length > 1 ? info.disks : []) {
+      const space = x.fsSize > 0 ? `${size(x.used)} of ${size(x.fsSize)} · ${pct(x.used / x.fsSize)}` : '';
+      const state = x.blank ? 'blank: no partitions' : x.mount ? '' : 'not mounted';
+      const what = [DISK_ALIAS[x.model] || x.model, diskSize(x.size), x.mount, space, state];
+      rows.push([x.dev || 'disk', what.filter(Boolean).join(' · '), '', '']);
+    }
     const strips = [
       { label: 'read', scale: 'rate', ramp: 'disk', get: i => m.dr[i], fmt: rate },
       { label: 'write', scale: 'rate', ramp: 'disk', get: i => m.dw[i], fmt: rate },
     ];
-    const sub = [DISK_ALIAS[d.model] || d.model, d.bus, 'space is the system volume, rates all physical disks'].filter(Boolean).join(' · ');
+    const sub = [DISK_ALIAS[d.model] || d.model, d.bus, (info.disks || []).length > 1 ? `space is the system volume, rates all ${info.disks.length} disks` : 'space is the system volume, rates all physical disks'].filter(Boolean).join(' · ');
     return { title: 'Disk ' + (d.label || ''), sub, rows, strips };
   },
   net(m, info, s, i0) {

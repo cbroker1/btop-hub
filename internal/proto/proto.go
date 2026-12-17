@@ -50,14 +50,21 @@ type Info struct {
 	HasTemp   bool   `json:"hasTemp"`             // false: no CPU temperature source exists
 	// CPUThrottle says how Sample.CPUHot is judged for this CPU; "" means it is not (unknown
 	// model, no sensor), and the page then never flags the CPU temperature.
-	CPUThrottle  string    `json:"cthr,omitempty"`
-	CPUTempLimit float64   `json:"ctlim,omitempty"`   // °C, the CPU's own limit (Tjmax), 0 if unknown
-	Battery      bool      `json:"battery,omitempty"` // machine has a battery
-	GPUs         []GPUInfo `json:"gpus,omitempty"`    // shown GPUs, primary first; same order as Sample.GPU
-	Net          NetInfo   `json:"net"`
-	Disk         DiskInfo  `json:"disk"`
-	BootTime     int64     `json:"boot,omitempty"` // agent wall clock unix ms
-	Sim          bool      `json:"sim,omitempty"`  // data is simulated (agent --simulate)
+	CPUThrottle  string     `json:"cthr,omitempty"`
+	CPUTempLimit float64    `json:"ctlim,omitempty"`   // °C, the CPU's own limit (Tjmax), 0 if unknown
+	Battery      bool       `json:"battery,omitempty"` // machine has a battery
+	GPUs         []GPUInfo  `json:"gpus,omitempty"`    // shown GPUs, primary first; same order as Sample.GPU
+	Net          NetInfo    `json:"net"`
+	Disk         DiskInfo   `json:"disk"`
+	Disks        []DiskInfo `json:"disks,omitempty"` // every physical disk, the system disk first (Linux)
+	BootTime     int64      `json:"boot,omitempty"`  // agent wall clock unix ms
+	Sim          bool       `json:"sim,omitempty"`   // data is simulated (agent --simulate)
+}
+
+// DiskRate is one disk's throughput in a Sample.
+type DiskRate struct {
+	Read  *int64 `json:"r,omitempty"` // bytes/s
+	Write *int64 `json:"w,omitempty"` // bytes/s
 }
 
 // GPUInfo describes one shown GPU.
@@ -89,6 +96,14 @@ type DiskInfo struct {
 	Label string `json:"label,omitempty"` // "root" or "C:"
 	Model string `json:"model,omitempty"` // e.g. "Samsung SSD 990 PRO 4TB"
 	Bus   string `json:"bus,omitempty"`   // e.g. "NVMe", "SATA"
+	// In Info.Disks only:
+	Dev    string `json:"dev,omitempty"`    // kernel name, e.g. "nvme1n1"
+	Size   int64  `json:"size,omitempty"`   // bytes
+	System bool   `json:"system,omitempty"` // holds the root filesystem
+	Blank  bool   `json:"blank,omitempty"`  // no partitions, nothing mounted or stacked on it
+	Mount  string `json:"mount,omitempty"`  // its main mount point ("/" for the system disk)
+	Used   int64  `json:"used,omitempty"`   // bytes used on that filesystem (reserved blocks count as used)
+	FSSize int64  `json:"fsSize,omitempty"` // that filesystem's size in bytes
 }
 
 // Sample is one 1-second measurement. A nil field means the agent could not read it.
@@ -113,10 +128,11 @@ type Sample struct {
 	CommitUsed  *int64 `json:"cu,omitempty"` // Windows commit charge
 	CommitLimit *int64 `json:"cl,omitempty"`
 
-	DiskRead  *int64 `json:"dr,omitempty"` // bytes/s, all physical disks
-	DiskWrite *int64 `json:"dw,omitempty"` // bytes/s, all physical disks
-	DiskUsed  *int64 `json:"du,omitempty"` // system volume
-	DiskTotal *int64 `json:"dt,omitempty"`
+	DiskRead  *int64     `json:"dr,omitempty"` // bytes/s, all physical disks
+	DiskWrite *int64     `json:"dw,omitempty"` // bytes/s, all physical disks
+	Disks     []DiskRate `json:"dk,omitempty"` // per disk, same order as Info.Disks (Linux, several disks)
+	DiskUsed  *int64     `json:"du,omitempty"` // system volume
+	DiskTotal *int64     `json:"dt,omitempty"`
 
 	NetRx      *int64 `json:"nr,omitempty"`  // bytes/s on the followed interface
 	NetTx      *int64 `json:"nt,omitempty"`  // bytes/s

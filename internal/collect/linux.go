@@ -43,6 +43,7 @@ type linux struct {
 	prevRd      uint64
 	prevWr      uint64
 	havePrevDsk bool
+	prevDev     map[string][2]uint64 // per disk: bytes read, written
 	diskSpaceAt time.Time
 	diskUsed    int64
 	diskTotal   int64
@@ -55,6 +56,7 @@ type linux struct {
 	havePrevNt bool
 
 	nv     *Nvidia
+	nvN    int // NVIDIA GPUs at start; AMD samples follow them
 	amd    []amdGPU
 	gpuSrc string
 
@@ -327,7 +329,8 @@ func (c *linux) findBattery() {
 	c.sources["battery"] = "none: no battery in /sys/class/power_supply"
 }
 
-// findGPUs prefers NVIDIA (NVML). Integrated GPUs are only shown when they are the only GPU.
+// findGPUs lists NVIDIA GPUs (NVML) first, then discrete AMD GPUs (amdgpu sysfs). An integrated
+// GPU is shown only when it is the only GPU: beside a discrete card it is just the display output.
 func (c *linux) findGPUs() {
 	nv, why := OpenNvidia()
 	amd := findAMD()
@@ -337,20 +340,25 @@ func (c *linux) findGPUs() {
 		for i, g := range nv.Infos() {
 			c.sources[fmt.Sprintf("gpu%d", i)] = fmt.Sprintf("%s (%s)", g.Name, why)
 		}
-		for _, a := range amd {
-			c.notes = append(c.notes, fmt.Sprintf("hidden: %s at %s (a discrete NVIDIA GPU is present)", a.info.Name, a.dir))
-		}
-		return
+		c.nvN = len(nv.Infos())
+	} else {
+		c.notes = append(c.notes, why)
 	}
-	c.notes = append(c.notes, why)
-	if len(amd) > 0 {
-		c.amd = amd
-		for i, a := range amd {
-			c.sources[fmt.Sprintf("gpu%d", i)] = a.describe()
-		}
-		return
+	discrete := c.nvN > 0
+	for _, a := range amd {
+		discrete = discrete || !a.info.Integrated
 	}
-	c.sources["gpu0"] = "none: no NVIDIA (NVML) or amdgpu device"
+	for _, a := range amd {
+		if discrete && a.info.Integrated {
+			c.notes = append(c.notes, fmt.Sprintf("hidden: %s at %s (integrated, beside a discrete GPU)", a.info.Name, a.dir))
+			continue
+		}
+		c.sources[fmt.Sprintf("gpu%d", c.nvN+len(c.amd))] = a.describe()
+		c.amd = append(c.amd, a)
+	}
+	if c.nvN == 0 && len(c.amd) == 0 {
+		c.sources["gpu0"] = "none: no NVIDIA (NVML) or amdgpu device"
+	}
 }
 
 // Files the AMD discovery reads besides sysfs; variables so tests can point them at fixtures.
@@ -709,17 +717,15 @@ func (c *linux) refreshInfo(now time.Time) {
 		m := parseMeminfo(b)
 		info.MemTotal = m["MemTotal"]
 	}
-	switch {
-	case c.nv != nil:
+	if c.nv != nil {
 		info.GPUs = c.nv.Infos()
-	case len(c.amd) > 0:
-		// Integrated only when it is the only GPU: here every GPU is AMD, so show them all.
-		for _, a := range c.amd {
-			info.GPUs = append(info.GPUs, a.info)
-		}
+	}
+	for _, a := range c.amd {
+		info.GPUs = append(info.GPUs, a.info)
 	}
 	info.Net = c.netInfo
 	info.Disk = rootDiskInfo()
+	info.Disks = allDisks(c.diskDevs)
 	if up, ok := c.uptime(); ok {
 		info.BootTime = now.Add(-time.Duration(up * float64(time.Second))).UnixMilli()
 	}
@@ -767,12 +773,12 @@ func cpuModel() (string, int) {
 	return CleanCPUName(model), len(cores)
 }
 
-// rootDiskInfo names the disk holding / by following /dev/... -> /sys/block.
-func rootDiskInfo() proto.DiskInfo {
-	di := proto.DiskInfo{Label: "root"}
+// rootDisk finds the whole disk holding / by following /dev/... -> /sys/block, and the sysfs link
+// it came through.
+func rootDisk() (disk, link string) {
 	b, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
-		return di
+		return "", ""
 	}
 	var majmin string
 	for _, l := range strings.Split(string(b), "\n") {
@@ -782,38 +788,117 @@ func rootDiskInfo() proto.DiskInfo {
 		}
 	}
 	if majmin == "" {
-		return di
+		return "", ""
 	}
-	link, err := os.Readlink("/sys/dev/block/" + majmin)
+	link, err = os.Readlink("/sys/dev/block/" + majmin)
 	if err != nil {
-		return di
+		return "", ""
 	}
 	// .../nvme/nvme2/nvme2n1/nvme2n1p2 -> nvme2n1 ; .../block/sda/sda1 -> sda:
 	// the disk is the path component that is a whole device in /sys/block.
-	disk := ""
 	for _, p := range strings.Split(link, "/") {
 		if p != "" && p != "." && p != ".." && exists("/sys/block/"+p) {
-			disk = p
-			break
+			return p, link
 		}
 	}
+	return "", link
+}
+
+func diskBus(disk, link string) string {
+	switch {
+	case strings.HasPrefix(disk, "nvme"):
+		return "NVMe"
+	case strings.HasPrefix(disk, "sd"):
+		if strings.Contains(link, "/usb") {
+			return "USB"
+		}
+		return "SATA"
+	case strings.HasPrefix(disk, "mmcblk"):
+		return "eMMC"
+	}
+	return ""
+}
+
+// rootDiskInfo names the disk holding /.
+func rootDiskInfo() proto.DiskInfo {
+	di := proto.DiskInfo{Label: "root"}
+	disk, link := rootDisk()
 	if disk == "" {
 		return di
 	}
 	di.Model = readTrim("/sys/block/" + disk + "/device/model")
-	switch {
-	case strings.HasPrefix(disk, "nvme"):
-		di.Bus = "NVMe"
-	case strings.HasPrefix(disk, "sd"):
-		if strings.Contains(link, "/usb") {
-			di.Bus = "USB"
-		} else {
-			di.Bus = "SATA"
-		}
-	case strings.HasPrefix(disk, "mmcblk"):
-		di.Bus = "eMMC"
-	}
+	di.Bus = diskBus(disk, link)
 	return di
+}
+
+// diskMount is the main mount point of a whole disk or its partitions: "/" if it holds the root
+// filesystem, else the shortest mount point outside /boot (subvolumes and bind mounts sit deeper).
+func diskMount(disk string, mountinfo []byte) string {
+	devs := map[string]bool{readTrim("/sys/block/" + disk + "/dev"): true}
+	if ents, err := os.ReadDir("/sys/block/" + disk); err == nil {
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), disk) {
+				devs[readTrim("/sys/block/"+disk+"/"+e.Name()+"/dev")] = true
+			}
+		}
+	}
+	best := ""
+	for _, l := range strings.Split(string(mountinfo), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 5 || !devs[f[2]] {
+			continue
+		}
+		mp := f[4]
+		if mp == "/" {
+			return mp
+		}
+		if strings.HasPrefix(mp, "/boot") {
+			continue
+		}
+		if best == "" || len(mp) < len(best) {
+			best = mp
+		}
+	}
+	return best
+}
+
+// allDisks lists the physical disks (those refreshDisks counts), the system disk first.
+func allDisks(devs []string) []proto.DiskInfo {
+	root, _ := rootDisk()
+	mounts, _ := os.ReadFile("/proc/self/mountinfo")
+	var out []proto.DiskInfo
+	for _, d := range devs {
+		dir := "/sys/block/" + d
+		link, _ := os.Readlink(dir)
+		di := proto.DiskInfo{Dev: d, Model: readTrim(dir + "/device/model"), Bus: diskBus(d, link), System: d == root}
+		if v, ok := readUint(dir + "/size"); ok {
+			di.Size = int64(v) * 512
+		}
+		parts, holders := 0, 0
+		if ents, err := os.ReadDir(dir); err == nil {
+			for _, e := range ents {
+				if strings.HasPrefix(e.Name(), d) {
+					parts++
+				}
+			}
+		}
+		if ents, err := os.ReadDir(dir + "/holders"); err == nil {
+			holders = len(ents)
+		}
+		mm := " " + readTrim(dir+"/dev") + " "
+		di.Blank = parts == 0 && holders == 0 && !bytes.Contains(mounts, []byte(mm))
+		if di.Mount = diskMount(d, mounts); di.Mount != "" {
+			var st syscall.Statfs_t
+			if err := syscall.Statfs(di.Mount, &st); err == nil {
+				bs := int64(st.Bsize)
+				di.FSSize = int64(st.Blocks) * bs
+				di.Used = (int64(st.Blocks) - int64(st.Bavail)) * bs
+			}
+		}
+		out = append(out, di)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].System && !out[j].System })
+	return out
 }
 
 // ---- Collector -------------------------------------------------------------
@@ -1025,6 +1110,7 @@ func (c *linux) collectDisk(s *proto.Sample, now time.Time, dt time.Duration) {
 	}
 	if b := c.read("/proc/diskstats"); b != nil && len(c.diskDevs) > 0 {
 		var rd, wr uint64
+		cur := map[string][2]uint64{}
 		for len(b) > 0 {
 			line := b
 			if i := bytes.IndexByte(b, '\n'); i >= 0 {
@@ -1051,11 +1137,23 @@ func (c *linux) collectDisk(s *proto.Sample, now time.Time, dt time.Duration) {
 			w, _ := strconv.ParseUint(string(f[9]), 10, 64)
 			rd += r * 512
 			wr += w * 512
+			cur[name] = [2]uint64{r * 512, w * 512}
 		}
 		if c.havePrevDsk && dt > 0 {
 			s.DiskRead = Rate(c.prevRd, rd, dt)
 			s.DiskWrite = Rate(c.prevWr, wr, dt)
+			if ds := c.info.Disks; len(ds) > 1 {
+				s.Disks = make([]proto.DiskRate, len(ds))
+				for i, d := range ds {
+					p, okP := c.prevDev[d.Dev]
+					n, okN := cur[d.Dev]
+					if okP && okN {
+						s.Disks[i] = proto.DiskRate{Read: Rate(p[0], n[0], dt), Write: Rate(p[1], n[1], dt)}
+					}
+				}
+			}
 		}
+		c.prevDev = cur
 		c.prevRd, c.prevWr, c.havePrevDsk = rd, wr, true
 	}
 	if now.Sub(c.diskSpaceAt) >= 10*time.Second {
@@ -1096,13 +1194,16 @@ func (c *linux) collectNet(s *proto.Sample, now time.Time, dt time.Duration) {
 }
 
 func (c *linux) collectGPU(s *proto.Sample) {
-	switch {
-	case c.nv != nil:
+	if c.nv != nil {
 		s.GPU = c.nv.Sample()
-	case len(c.amd) > 0:
-		s.GPU = make([]proto.GPUSample, len(c.amd))
+	}
+	if len(c.amd) > 0 {
+		// AMD samples sit after the NVIDIA ones, at the index GPUInfo gave them.
+		nv := make([]proto.GPUSample, c.nvN, c.nvN+len(c.amd))
+		copy(nv, s.GPU)
+		s.GPU = append(nv, make([]proto.GPUSample, len(c.amd))...)
 		for i := range c.amd {
-			a, g := &c.amd[i], &s.GPU[i]
+			a, g := &c.amd[i], &s.GPU[c.nvN+i]
 			if a.thm {
 				if b, err := os.ReadFile(filepath.Join(a.dir, "gpu_metrics")); err == nil {
 					if t, ok := amdV3Thm(b); ok {

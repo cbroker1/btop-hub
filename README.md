@@ -183,8 +183,8 @@ on each machine with the new URL (it upgrades in place), or edit `"hub"` in its 
   many threads are under 5%.
 - **GPU, memory.** GPU busy on top, GPU memory history under it (VRAM, or VRAM + GTT on a Linux APU, labelled "mem"); memory in use, with the OS file cache stacked above.
 - **Disk, network.** Bytes per second on linear scales that follow the activity, as Task Manager's Ethernet graph
-  does: disk reads grow up from the centre line and writes down, in green; network download grows up in teal and
-  upload down in periwinkle. Each direction has its own scale, written at its edge of the strip (for example 5M
+  does: disk reads grow up from the centre line and writes down, in green; network upload grows up in periwinkle and
+  download down in teal (the NET readout lists them in that order, centred on the strip's centre line). Each direction has its own scale, written at its edge of the strip (for example 5M
   above, 200K below) and on the readout's "scale" line. Full height is the smallest of 1, 2, 5, 10 ... 500 KiB/s,
   MiB/s or GiB/s that holds the busiest minute of the hour in view and at least three times the median column
   mean, and never less than 100 KiB/s for disks or 10 KiB/s for the network. So idle chatter stays small, a

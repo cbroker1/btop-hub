@@ -800,18 +800,18 @@ function drawPane(m, now) {
   ylabel(scaleTick(a.sDw), DB, L.disk, DB);
   }
 
-  // Network: download up from the centre line, upload down, each on its own scale (a.sNr, a.sNt).
+  // Network: upload up from the centre line, download down, each on its own scale (a.sNt, a.sNr).
   const NR = L.netRows, half = NR / 2, mid = L.net + half;
   const hasNet = c => a.nr.cnt[c] > 0 || a.nt.cnt[c] > 0;
   stripBg(L.net, L.net + NR, hasNet);
   for (let c = 0; c < GW; c++) {
-    if (a.nr.cnt[c]) areaCol(c, mid, -1, half, mean(a.nr, c) / a.sNr, a.nr.max[c] / a.sNr, 'down');
-    if (a.nt.cnt[c]) areaCol(c, mid, 1, half, mean(a.nt, c) / a.sNt, a.nt.max[c] / a.sNt, 'up');
+    if (a.nr.cnt[c]) areaCol(c, mid, 1, half, mean(a.nr, c) / a.sNr, a.nr.max[c] / a.sNr, 'down');
+    if (a.nt.cnt[c]) areaCol(c, mid, -1, half, mean(a.nt, c) / a.sNt, a.nt.max[c] / a.sNt, 'up');
   }
   edgeRules(L.net, L.net + NR, hasNet);
-  ylabel(scaleTick(a.sNr), L.net, L.net, L.net + NR);
+  ylabel(scaleTick(a.sNt), L.net, L.net, L.net + NR);
   ylabel('0', mid, L.net, L.net + NR);
-  ylabel(scaleTick(a.sNt), L.net + NR, L.net, L.net + NR);
+  ylabel(scaleTick(a.sNr), L.net + NR, L.net, L.net + NR);
 
   // Caption row: under each tick label, the time one column starting at that tick covers.
   textR(GX - 1, 62, 'col =', C.dim);
@@ -1032,8 +1032,15 @@ function drawDisk(info, s, a, r, ds) {
   textR(REND, r + 6, scalePair(a.sDr, a.sDw), C.dim);
 }
 
-function drawNet(info, s, a, r, rows) {
+function drawNet(info, s, a, r0, rows) {
   const n = info.net || {};
+  // The readout's lines sit centred on the strip's centre line (upload above it, download below),
+  // so r is r0 shifted down by half the room the lines leave free.
+  const h = rows >= 12 ? 12 : rows >= 8 ? 8 : rows >= 5 ? 5 : 4;
+  const r = r0 + Math.max(0, Math.round((rows - h) / 2));
+  // Triangles point the way the strip draws them: upload up from the centre line, download down.
+  const netPair = (up, dn) => fit(5, `▲ ${rate(up)} · ▼ ${rate(dn)}`, `▲ ${rate(up)} ▼ ${rate(dn)}`, `${scaleTick(up)} / ${scaleTick(dn)}`);
+  const peaks = fit(4, `▲ ${rate(a.peakTx)} · ▼ ${rate(a.peakRx)}`, `▲ ${rate(a.peakTx)} ▼ ${rate(a.peakRx)}`);
   text(RX, r, 'NET', C.text, true);
   textR(REND, r, n.name || 'n/a', C.text);
   text(RX, r + 1, n.addr || '', C.dim);
@@ -1041,22 +1048,22 @@ function drawNet(info, s, a, r, rows) {
   const dl = (row) => { text(RX, row, '▼', C.down); text(RX + 2, row, 'download', C.text); textR(REND, row, rate(num(s.nr)), C.text, true); };
   const ul = (row) => { text(RX, row, '▲', C.up); text(RX + 2, row, 'upload', C.text); textR(REND, row, rate(num(s.nt)), C.text, true); };
   if (rows >= 12) {
-    dl(r + 3);
-    text(RX, r + 4, 'peak', C.dim); textR(REND, r + 4, rate(a.peakRx), C.dim);
-    text(RX, r + 5, 'total', C.dim); textR(REND, r + 5, size(num(s.nrt)), C.dim);
-    ul(r + 7);
-    text(RX, r + 8, 'peak', C.dim); textR(REND, r + 8, rate(a.peakTx), C.dim);
-    text(RX, r + 9, 'total', C.dim); textR(REND, r + 9, size(num(s.ntt)), C.dim);
-    text(RX, r + 11, 'scale', C.dim); textR(REND, r + 11, scalePair(a.sNr, a.sNt), C.dim);
-  } else if (rows >= 8) {
-    dl(r + 3);
-    ul(r + 4);
-    text(RX, r + 5, 'peak', C.dim); textR(REND, r + 5, fit(4, `▼ ${rate(a.peakRx)} · ▲ ${rate(a.peakTx)}`, `▼ ${rate(a.peakRx)} ▲ ${rate(a.peakTx)}`), C.dim);
-    text(RX, r + 7, 'scale', C.dim); textR(REND, r + 7, scalePair(a.sNr, a.sNt), C.dim);
-  } else {
-    dl(r + 2);
     ul(r + 3);
-    if (rows >= 5) { text(RX, r + 4, 'peak', C.dim); textR(REND, r + 4, fit(4, `▼ ${rate(a.peakRx)} · ▲ ${rate(a.peakTx)}`, `▼ ${rate(a.peakRx)} ▲ ${rate(a.peakTx)}`), C.dim); }
+    text(RX, r + 4, 'peak', C.dim); textR(REND, r + 4, rate(a.peakTx), C.dim);
+    text(RX, r + 5, 'total', C.dim); textR(REND, r + 5, size(num(s.ntt)), C.dim);
+    dl(r + 7);
+    text(RX, r + 8, 'peak', C.dim); textR(REND, r + 8, rate(a.peakRx), C.dim);
+    text(RX, r + 9, 'total', C.dim); textR(REND, r + 9, size(num(s.nrt)), C.dim);
+    text(RX, r + 11, 'scale', C.dim); textR(REND, r + 11, netPair(a.sNt, a.sNr), C.dim);
+  } else if (rows >= 8) {
+    ul(r + 3);
+    dl(r + 4);
+    text(RX, r + 5, 'peak', C.dim); textR(REND, r + 5, peaks, C.dim);
+    text(RX, r + 7, 'scale', C.dim); textR(REND, r + 7, netPair(a.sNt, a.sNr), C.dim);
+  } else {
+    ul(r + 2);
+    dl(r + 3);
+    if (rows >= 5) { text(RX, r + 4, 'peak', C.dim); textR(REND, r + 4, peaks, C.dim); }
   }
 }
 
@@ -1347,16 +1354,16 @@ const DETAIL = {
     const n = info.net || {};
     const nr = over(m, i0, i => m.nr[i]), nt = over(m, i0, i => m.nt[i]);
     const rows = [
-      ['▼ download', rate(num(s.nr)), rate(nr.avg), rate(nr.max)],
       ['▲ upload', rate(num(s.nt)), rate(nt.avg), rate(nt.max)],
-      ['received in the last ' + spanText(), nr.n ? size(nr.sum) : 'n/a', '', ''],
+      ['▼ download', rate(num(s.nr)), rate(nr.avg), rate(nr.max)],
       ['sent in the last ' + spanText(), nt.n ? size(nt.sum) : 'n/a', '', ''],
-      ['total received', size(num(s.nrt)), '', ''],
+      ['received in the last ' + spanText(), nr.n ? size(nr.sum) : 'n/a', '', ''],
       ['total sent', size(num(s.ntt)), '', ''],
+      ['total received', size(num(s.nrt)), '', ''],
     ];
     const strips = [
-      { label: 'download', scale: 'rate', ramp: 'down', get: i => m.nr[i], fmt: rate },
       { label: 'upload', scale: 'rate', ramp: 'up', get: i => m.nt[i], fmt: rate },
+      { label: 'download', scale: 'rate', ramp: 'down', get: i => m.nr[i], fmt: rate },
     ];
     const sub = [n.desc, n.kind, n.addr, n.link ? link(n.link).replace('link ', '') + ' link' : ''].filter(Boolean).join(' · ');
     return { title: 'Network ' + (n.name || ''), sub, rows, strips };

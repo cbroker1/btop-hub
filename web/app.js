@@ -423,11 +423,17 @@ const SMALL_GRAPHS = new Set(['gaming-rig', 'gpurig']);
 // A GPU load graph without a VRAM strip under it is as tall as the full readout (GPU, name, power,
 // clock, pcie, VRAM, bar, free), so its bottom lines up with the "free" line in every pane.
 const GPU_ROWS = 8, SMALL_GPU_ROWS = 5.5;
+// Machines whose GPUs, the first one included, all get the compact 4-row block (GPU, name with
+// temperature and power, VRAM, beside a 3-row load graph), so the network strip gets the rows the
+// first GPU's full block took (Carl's choice for gpurig, 2026-12-17). A GPU's detail overlay still
+// shows everything.
+const COMPACT_GPUS = new Set(['gpurig']);
 
 function paneRows(m) {
   const L = { cpu: 4, gpus: [] };
   let r = 21;
-  const G = m.G, small = SMALL_GRAPHS.has(m.id);
+  const G = m.G, small = SMALL_GRAPHS.has(m.id), allCompact = COMPACT_GPUS.has(m.id);
+  const compact = g => { L.gpus.push({ g, top: r, util: 3, h: 4, compact: true }); r += 4; };
   // A full GPU block. With the VRAM strip: the load graph (util rows), its baseline row, the strip
   // (2 rows) and a gap row; the readout needs 5 lines above its VRAM line, so util is at least 5.
   // Without it: the 8 readout lines and a gap row, beside a graph of GPU_ROWS or less.
@@ -448,16 +454,18 @@ function paneRows(m) {
   L.diskH = L.disks.length > 1 ? 4 * L.disks.length + 1 : 8;
   if (G > 0) {
     if (unifiedMem(m.info)) { L.gpus.push({ g: 0, top: r, util: GPU_ROWS, h: GPU_ROWS + 1 }); r += GPU_ROWS + 1; } // memory is shown once, in MEM
+    else if (allCompact) compact(0);
     else full(0, 8);
   }
   // Further GPUs get the same readout as the first when all of them fit with the network strip
   // keeping 5 rows (its readout's NET, address, download, upload and peak lines); else all get the
-  // compact 4-row one, so cards of one kind look alike and none is dropped for want of room.
+  // compact 4-row one, so cards of one kind look alike and none is dropped for want of room. On a
+  // COMPACT_GPUS machine they are always compact, like the first.
   const n = G - 1, fullH = VRAM_INLINE.has(m.id) ? (small ? SMALL_GPU_ROWS : GPU_ROWS) + 1 : 9;
-  const allFull = r + n * fullH + L.memH + L.diskH + 5 <= 61;
+  const allFull = !allCompact && r + n * fullH + L.memH + L.diskH + 5 <= 61;
   for (let g = 1; g < G; g++) {
     if (allFull) full(g, 5);
-    else if (r + 4 + L.memH + L.diskH + 5 <= 61) { L.gpus.push({ g, top: r, util: 3, h: 4, compact: true }); r += 4; }
+    else if (r + 4 + L.memH + L.diskH + 5 <= 61) compact(g);
   }
   L.mem = r; r += L.memH;
   L.disk = r; r += L.diskH;

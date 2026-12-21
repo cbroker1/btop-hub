@@ -39,7 +39,8 @@ const C = {
   page: '#181a1a', strip: '#1d1f1f', text: '#d4d5ca', dim: '#8a91a8', rule: '#414858', tick: '#6b7388',
   track: '#2e3239', fill: '#a9b4c9', cached: '#5d6780', other: '#3d4453',
   hist: '#6f7b93', histCached: '#3f4759', alert: '#ff6a4d', alertText: '#000000',
-  down: '#5fd0d0', up: '#97a6ee', disk: '#89d275', // disk: the green ramp's stop that matches down and up guide: 'rgba(255,255,255,0.10)', wash: 'rgba(255,255,255,0.035)',
+  down: '#5fd0d0', up: '#97a6ee', disk: '#89d275', // disk: the green ramp's stop that matches down and up
+  guide: 'rgba(255,255,255,0.10)', wash: 'rgba(255,255,255,0.035)',
 };
 // The cables box has a theme of its own (magenta), apart from the load, network and disk colours.
 const LINK = { main: '#e070c0', edge: '#8a3a76', track: '#272027' };

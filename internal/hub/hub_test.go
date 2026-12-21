@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -255,5 +256,63 @@ func TestRealAgentReplacesSimulatorAndNewestWins(t *testing.T) {
 	endReal()
 	if code, _, _ := openStream(t, ts.URL, h.token, "z13", "real-1", false); code != http.StatusGone {
 		t.Fatalf("superseded agent: got %d, want 410", code)
+	}
+}
+
+// slowWriter is a response whose writes take a while. It counts the ones that are under way, or
+// begin, once its handler has returned.
+type slowWriter struct {
+	mu             sync.Mutex
+	writes, late   int
+	busy, returned bool
+}
+
+func (w *slowWriter) Header() http.Header { return http.Header{} }
+func (w *slowWriter) WriteHeader(int)     {}
+func (w *slowWriter) Flush()              {}
+func (w *slowWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.writes++
+	w.busy = true
+	if w.returned {
+		w.late++
+	}
+	w.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	w.mu.Lock()
+	w.busy = false
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+// Once an agent's handler has returned, its response belongs to net/http again: no heartbeat may
+// still be on its way out, and none may follow.
+func TestHeartbeatEndsWithTheConnection(t *testing.T) {
+	h, _ := newTestServer(t)
+	h.heartbeat = time.Millisecond
+	pr, pw := io.Pipe()
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/stream", pr)
+	req.Header.Set("Authorization", "Bearer "+h.token)
+	w, returned := &slowWriter{}, make(chan struct{})
+	go func() {
+		defer close(returned)
+		h.handleAgentStream(w, req)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.returned = true; w.busy {
+			w.late++
+		}
+	}()
+	hello, _ := json.Marshal(proto.Msg{Hello: &proto.Hello{ID: "box", Name: "Box", Instance: "inst-1",
+		Now: time.Now().UnixMilli(), Info: proto.Info{OS: "linux", Threads: 1}}})
+	pw.Write(append(hello, '\n'))
+	waitFor(t, "three heartbeats", func() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.writes >= 4 })
+	pw.Close() // the agent goes
+	<-returned
+	time.Sleep(60 * time.Millisecond)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.late != 0 {
+		t.Errorf("%d heartbeats written while or after the handler returned", w.late)
 	}
 }

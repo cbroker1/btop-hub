@@ -44,7 +44,8 @@ type Hub struct {
 	viewers  map[*viewer]struct{}
 	connSeq  uint64
 
-	agents atomic.Int32
+	agents    atomic.Int32
+	heartbeat time.Duration // how often an agent hears from the hub
 }
 
 type viewer struct {
@@ -57,7 +58,7 @@ func (v *viewer) close() { v.once.Do(func() { close(v.done) }) }
 
 // New loads (or creates) the token and the list of known machines.
 func New(cfg Config) (*Hub, error) {
-	h := &Hub{cfg: cfg, machines: map[string]*machine{}, viewers: map[*viewer]struct{}{}}
+	h := &Hub{cfg: cfg, machines: map[string]*machine{}, viewers: map[*viewer]struct{}{}, heartbeat: 5 * time.Second}
 	tok, created, err := LoadOrCreateToken(cfg.DataDir)
 	if err != nil {
 		return nil, err
@@ -260,6 +261,16 @@ func (h *Hub) handleAgentStream(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 
 	log.Printf("agent %s (%q, %s) connected from %s; resuming after #%d", hello.ID, hello.Name, hello.Info.OS, r.RemoteAddr, have)
+	// The heartbeat below writes from a goroutine of its own. Once this handler returns, net/http
+	// finishes the response with the same buffers: by then a heartbeat under way must be done (its
+	// deadline is 10 s away at most) and no other may start. Deferred first, so it runs last.
+	var wmu sync.Mutex
+	ended := false
+	defer func() {
+		wmu.Lock()
+		ended = true
+		wmu.Unlock()
+	}()
 	defer func() {
 		h.mu.Lock()
 		if m.conn == connID {
@@ -276,10 +287,12 @@ func (h *Hub) handleAgentStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	var wmu sync.Mutex
 	write := func(s string) error {
 		wmu.Lock()
 		defer wmu.Unlock()
+		if ended {
+			return net.ErrClosed
+		}
 		rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := io.WriteString(w, s); err != nil {
 			return err
@@ -290,7 +303,7 @@ func (h *Hub) handleAgentStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
-		t := time.NewTicker(5 * time.Second)
+		t := time.NewTicker(h.heartbeat)
 		defer t.Stop()
 		for {
 			select {

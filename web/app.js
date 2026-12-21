@@ -186,13 +186,20 @@ function sameShape(a, b) {
 }
 
 // ---- Loading -------------------------------------------------------------------------------
+const loading = new Set(); // for each history on its way: the samples streamed meanwhile, which it may lack
 async function loadHistory(onlyId) {
-  const t0 = Date.now();
-  const res = await fetch(onlyId ? '/api/history?m=' + encodeURIComponent(onlyId) : '/api/history', { cache: 'no-store' });
-  if (!res.ok) throw new Error('history ' + res.status);
-  const j = await res.json();
-  const t1 = Date.now();
-  clockOffset = j.now - (t0 + t1) / 2;
+  const t0 = Date.now(), late = [];
+  let j;
+  loading.add(late);
+  try {
+    const res = await fetch(onlyId ? '/api/history?m=' + encodeURIComponent(onlyId) : '/api/history', { cache: 'no-store' });
+    if (!res.ok) throw new Error('history ' + res.status);
+    j = await res.json();
+  } finally {
+    loading.delete(late);
+  }
+  // An open stream knows the hub's clock better.
+  if (!es || es.readyState !== EventSource.OPEN) clockOffset = j.now - (t0 + Date.now()) / 2;
   const seen = new Set();
   for (const mj of j.machines) {
     const m = makeMachine(mj);
@@ -205,6 +212,7 @@ async function loadHistory(onlyId) {
     for (const id of [...machines.keys()]) if (!seen.has(id)) machines.delete(id);
     setOrder(j.machines.map(m => m.id).filter(id => !ONLY || ONLY.includes(id)));
   }
+  for (const l of late) if (machines.has(l.m)) push(machines.get(l.m), l.s);
   layoutDirty = true;
 }
 
@@ -229,6 +237,7 @@ function scheduleReload(id = '') {
     loadHistory(what).then(draw).catch(() => {});
   }, 250);
 }
+// Resolves when the stream is running, or cannot be had within a second.
 function openStream() {
   if (es) es.close();
   es = new EventSource('/api/stream');
@@ -240,8 +249,9 @@ function openStream() {
   });
   es.addEventListener('s', e => {
     const j = JSON.parse(e.data);
+    for (const late of loading) late.push(j);
     const m = machines.get(j.m);
-    if (!m) { scheduleReload(); return; }
+    if (!m) { if (!loading.size) scheduleReload(); return; }
     push(m, j.s);
     m.connected = true;
     const cand = j.s.t - Date.now();
@@ -258,6 +268,10 @@ function openStream() {
   es.addEventListener('reload', e => scheduleReload(JSON.parse(e.data).m));
   es.addEventListener('gone', e => { machines.delete(JSON.parse(e.data).m); setOrder(order.filter(id => machines.has(id))); });
   es.onerror = () => { reloadAll = true; };
+  return new Promise(done => {
+    for (const type of ['hello', 'error']) es.addEventListener(type, done);
+    setTimeout(done, 1000);
+  });
 }
 
 // ---- Formatting ---------------------------------------------------------------------------
@@ -1320,9 +1334,11 @@ async function start() {
   if (running) return;
   running = true;
   const gen = ++generation;
+  const over = () => !running || gen !== generation; // hidden (or hidden and shown again) while loading
+  await openStream(); // before the history, or the samples between the two would be missing
+  if (over()) return;
   try { await loadHistory(); } catch (e) { console.error(e); }
-  if (!running || gen !== generation) return; // hidden (or hidden and shown again) while loading
-  openStream();
+  if (over()) return;
   tick();
 }
 function stop() {

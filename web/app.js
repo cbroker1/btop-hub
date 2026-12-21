@@ -41,11 +41,14 @@ const C = {
   hist: '#6f7b93', histCached: '#3f4759', alert: '#ff6a4d', alertText: '#000000',
   down: '#5fd0d0', up: '#97a6ee', disk: '#89d275', // disk: the green ramp's stop that matches down and up guide: 'rgba(255,255,255,0.10)', wash: 'rgba(255,255,255,0.035)',
 };
+// The cables box has a theme of its own (magenta), apart from the load, network and disk colours.
+const LINK = { main: '#e070c0', edge: '#8a3a76', track: '#272027' };
 const STOPS = {
   load: ['#2b2a2e', '#4a2634', '#7d2836', '#b63a2e', '#de6a2b', '#f4a23c', '#ffd166', '#fff0b8'],
   down: ['#22303a', '#1f4a5c', '#1f7387', '#2aa3b0', '#5fd0d0', '#a8ecea', '#e6fbfa'],
   up: ['#2a2b40', '#3a3e75', '#4f58a8', '#6f7dd6', '#97a6ee', '#c5cdfa', '#edf0ff'],
   disk: ['#203329', '#274e35', '#3e7748', '#5aa657', '#89d275', '#c0edae', '#eefbe8'], // storage, apart from the network's teal
+  link: ['#35212f', '#592a4c', '#9c4783', '#b54e98', '#e070c0', '#f2aadb', '#fde8f6'], // USB4 cables
 };
 // 16 levels; level k sits k/15 of the way along the stops, linear RGB between them.
 function makeRamp(stops) {
@@ -119,14 +122,16 @@ const hubNow = () => Date.now() + clockOffset;
 const SERIES = ['t', 'mu', 'mc', 'su', 'cu', 'dr', 'dw', 'nr', 'nt', 'cf', 'ct'];
 const GPU_SERIES = ['gu', 'gm', 'gt', 'gp', 'gck', 'gmk', 'gtx', 'grx'];
 const DISK_SERIES = ['dkr', 'dkw']; // per disk read and write, same order as info.disks
+const LINK_SERIES = ['lkr', 'lkt']; // per USB4 port bytes received and sent, same order as info.links
 function makeMachine(j) {
   const info = j.info || {};
-  const T = info.threads || 0, G = (info.gpus || []).length, D = (info.disks || []).length;
+  const T = info.threads || 0, G = (info.gpus || []).length, D = (info.disks || []).length, K = (info.links || []).length;
   const m = {
     id: j.id, name: j.name, info, connected: !!j.connected, lastT: 0, last: null,
-    T, G, D, n: 0, cpu: new Uint16Array(CAP_N * Math.max(T, 1)),
+    T, G, D, K, n: 0, cpu: new Uint16Array(CAP_N * Math.max(T, 1)),
   };
   for (const k of DISK_SERIES) m[k] = Array.from({ length: D }, () => new Float64Array(CAP_N));
+  for (const k of LINK_SERIES) m[k] = Array.from({ length: K }, () => new Float64Array(CAP_N));
   for (const k of SERIES) m[k] = new Float64Array(CAP_N);
   for (const k of GPU_SERIES) m[k] = Array.from({ length: G }, () => new Float64Array(CAP_N));
   return m;
@@ -140,6 +145,7 @@ function compact(m) {
   m.cpu.copyWithin(0, k * m.T, m.n * m.T);
   for (const s of GPU_SERIES) for (const a of m[s]) a.copyWithin(0, k, m.n);
   for (const s of DISK_SERIES) for (const a of m[s]) a.copyWithin(0, k, m.n);
+  for (const s of LINK_SERIES) for (const a of m[s]) a.copyWithin(0, k, m.n);
   m.n -= k;
 }
 const num = v => (v === undefined || v === null ? NaN : v);
@@ -163,6 +169,10 @@ function push(m, s) {
     const ds = (s.dk && s.dk[d]) || {};
     m.dkr[d][i] = num(ds.r); m.dkw[d][i] = num(ds.w);
   }
+  for (let k = 0; k < m.K; k++) {
+    const ls = (s.l && s.l[k]) || {};
+    m.lkr[k][i] = num(ls.r); m.lkt[k][i] = num(ls.t);
+  }
   m.nr[i] = num(s.nr); m.nt[i] = num(s.nt);
   m.cf[i] = num(s.cf); m.ct[i] = num(s.ct);
   m.last = s;
@@ -171,7 +181,7 @@ function push(m, s) {
 
 function sameShape(a, b) {
   return (a.threads || 0) === (b.threads || 0) && (a.gpus || []).length === (b.gpus || []).length &&
-    (a.disks || []).length === (b.disks || []).length;
+    (a.disks || []).length === (b.disks || []).length && (a.links || []).length === (b.links || []).length;
 }
 
 // ---- Loading -------------------------------------------------------------------------------
@@ -241,6 +251,7 @@ function openStream() {
     const m = machines.get(j.id);
     if (!m || !sameShape(m.info, j.info)) { scheduleReload(); return; }
     m.name = j.name; m.info = j.info; m.connected = true;
+    layoutDirty = true; // a disk may have come or gone
   });
   es.addEventListener('status', e => { const j = JSON.parse(e.data); const m = machines.get(j.m); if (m) m.connected = j.connected; });
   es.addEventListener('reload', e => scheduleReload(JSON.parse(e.data).m));
@@ -352,6 +363,7 @@ function aggregate(m, now) {
     mu: stat(80), mc: stat(80), dr: stat(80), dw: stat(80), nr: stat(80), nt: stat(80),
     dr2: stat(160), dw2: stat(160),
     dk: m.dkr.map(() => ({ r: stat(80), w: stat(80), r2: stat(160), w2: stat(160), peakR: NaN, peakW: NaN })),
+    lk: m.lkr.map(() => ({ peakR: NaN, peakT: NaN, sumR: 0, sumT: 0 })),
     peakRx: NaN, peakTx: NaN, peakDr: NaN, peakDw: NaN,
   };
   let i = 0;
@@ -393,6 +405,11 @@ function aggregate(m, now) {
       if (r === r && !(r <= k.peakR)) k.peakR = r;
       if (w === w && !(w <= k.peakW)) k.peakW = w;
     }
+    for (let q = 0; q < m.K; q++) {
+      const k = a.lk[q], r = m.lkr[q][i], t = m.lkt[q][i];
+      if (r === r) { k.sumR += r; if (!(r <= k.peakR)) k.peakR = r; }
+      if (t === t) { k.sumT += t; if (!(t <= k.peakT)) k.peakT = t; }
+    }
     addTo(a.nr, col, m.nr[i]); addTo(a.nt, col, m.nt[i]);
     if (m.nr[i] === m.nr[i] && !(m.nr[i] <= a.peakRx)) a.peakRx = m.nr[i];
     if (m.nt[i] === m.nt[i] && !(m.nt[i] <= a.peakTx)) a.peakTx = m.nt[i];
@@ -429,8 +446,9 @@ const GPU_ROWS = 8, SMALL_GPU_ROWS = 5.5;
 // shows everything.
 const COMPACT_GPUS = new Set(['gpurig']);
 
-function paneRows(m) {
-  const L = { cpu: 4, gpus: [] };
+// The pane's rows end at L.end, the time axis; above the cables box that is a few rows earlier.
+function paneRows(m, cut = cables && cables.ids.includes(m.id) ? cables.cut : 0) {
+  const L = { cpu: 4, gpus: [], end: ROWS - 3 - cut };
   let r = 21;
   const G = m.G, small = SMALL_GRAPHS.has(m.id), allCompact = COMPACT_GPUS.has(m.id);
   const compact = g => { L.gpus.push({ g, top: r, util: 3, h: 4, compact: true }); r += 4; };
@@ -462,15 +480,48 @@ function paneRows(m) {
   // compact 4-row one, so cards of one kind look alike and none is dropped for want of room. On a
   // COMPACT_GPUS machine they are always compact, like the first.
   const n = G - 1, fullH = VRAM_INLINE.has(m.id) ? (small ? SMALL_GPU_ROWS : GPU_ROWS) + 1 : 9;
-  const allFull = !allCompact && r + n * fullH + L.memH + L.diskH + 5 <= 61;
+  const allFull = !allCompact && r + n * fullH + L.memH + L.diskH + 5 <= L.end;
   for (let g = 1; g < G; g++) {
     if (allFull) full(g, 5);
-    else if (r + 4 + L.memH + L.diskH + 5 <= 61) compact(g);
+    else if (r + 4 + L.memH + L.diskH + 5 <= L.end) compact(g);
   }
   L.mem = r; r += L.memH;
   L.disk = r; r += L.diskH;
-  L.net = r; L.netRows = 61 - r;
+  L.net = r; L.netRows = L.end - r;
   return L;
+}
+
+// ---- The cables box ------------------------------------------------------------------------
+// A machine whose agent reports USB4 cables to another computer (info.links: the Z13) gets a box at
+// the bottom of its pane and of the pane to its right (the GPU rig), one box at one height under
+// both, while the pane beside them keeps the full height (layout of 2026-12-20). To make room,
+// the rows of those two panes from the GPUs down are drawn lower (never lower than MIN_ROW, as in a
+// low window) and their network strips give up a few rows. The only readout that can go with them is
+// the GPU rig's network "scale" line, in a window lower than 16:9; its strip still has the figures.
+const LINK_PEER = { z13: 'gaming-rig' }; // machine -> the machine at the other end of its cables
+const BOX_FROM = 21;  // the first row drawn lower: header, time axis and CPU line up across all panes
+const BOX_GAP = 0.6;  // rows between the panes and the box
+const BOX_END = 63;   // the box ends where the other panes' last text row does
+// [rows the network strips give up, rows the box gets], the preferred one first. The others are for
+// windows too low for it, where it would make the text smaller.
+const BOX_FITS = [[2, 13], [5, 13], [5, 11]];
+let cables = null; // the box in the current layout: {k, span, ids, cut, rows, low}, or null
+// Finds the box's place with pc panes side by side: list[k] is its machine's pane, span the panes it
+// covers. wide and tall are the cell widths that the window's width and height allow without it. No
+// fits: no box.
+function placeCables(list, pc, wide, tall, fits) {
+  const k = list.findIndex(m => m.K > 0);
+  if (k < 0 || !fits.length) return null;
+  const span = k % pc < pc - 1 && k + 1 < list.length ? 2 : 1, panes = list.slice(k, k + span);
+  const spare = Math.max(0, Math.min(...panes.map(m => paneRows(m, 0).netRows)) - 5); // a network strip keeps 5 rows
+  let box = null;
+  for (const [give, rows] of fits) {
+    const cut = Math.min(give, spare);
+    // low: the height of a lowered row, in ordinary rows.
+    box = { k, span, ids: panes.map(m => m.id), cut, rows, low: (BOX_END - BOX_FROM) / (BOX_END - cut - BOX_FROM + BOX_GAP + rows) };
+    if (tall * box.low >= 0.99 * wide) break;
+  }
+  return box;
 }
 
 // ---- Canvas -----------------------------------------------------------------------------
@@ -480,7 +531,7 @@ const VGUTTER = 1; // rows between panes stacked vertically
 // Rows stretch to fill the screen's height (the design's cell is 8:20, i.e. 2.5x as tall as
 // wide), up to this many times the design's cell width: 4.5 fills 16:9, 16:10 and 3:2 screens
 // and most phones. Text, bars and badges keep their size, centred in a stretched row; the graphs grow.
-const MAX_ROW = 4.5;
+const MAX_ROW = 4.5, MIN_ROW = 2.5;
 // Across, a pane is COLS units (one unit is the design's cell width): GX text cells, the GW
 // graph columns, then text cells to the end. Text cells are TEXT_SCALE units; graph columns get
 // what is left.
@@ -496,28 +547,47 @@ let grid = { pc: 1, pr: 1 }; // panes per row, rows of panes
 function layout() {
   const dpr = window.devicePixelRatio || 1;
   const vw = Math.max(1, Math.floor(window.innerWidth * dpr)), vh = Math.max(1, Math.floor(window.innerHeight * dpr));
-  const n = Math.max(1, order.length);
-  // Units as large as the viewport allows: the panes' width, or their rows at 2.5 units.
-  const fit = (cols, rows) => Math.min(vw / cols, vh / (rows * 2.5));
+  const n = Math.max(1, order.length), list = order.map(id => machines.get(id)).filter(Boolean);
+  // Units as large as the viewport allows: the panes' width, or their rows at MIN_ROW units (above
+  // the cables box, its lowered rows).
+  const fit = (cols, rows, panes, pc, fits) => {
+    const wide = vw / cols, tall = vh / (rows * MIN_ROW), box = placeCables(panes, pc, wide, tall, fits);
+    return { u: Math.min(wide, box ? tall * box.low : tall), box };
+  };
   // Try every arrangement (3 across, 2+1 stacked, ...): the largest units win, and within 2%
   // the one with more panes side by side.
-  let best = null;
-  for (let pc = n; pc >= 1; pc--) {
-    const pr = Math.ceil(n / pc);
-    if (pc > 1 && Math.ceil(n / (pc - 1)) === pr) continue; // a narrower grid holds the same rows
-    const cols = pc * COLS + (pc - 1) * GUTTER, rows = pr * ROWS + (pr - 1) * VGUTTER;
-    const cu = fit(cols, rows);
-    if (!best || cu > best.u * 1.02) best = { pc, pr, cols, rows, u: cu };
+  const arrange = fits => {
+    let best = null;
+    for (let pc = n; pc >= 1; pc--) {
+      const pr = Math.ceil(n / pc);
+      if (pc > 1 && Math.ceil(n / (pc - 1)) === pr) continue; // a narrower grid holds the same rows
+      const cols = pc * COLS + (pc - 1) * GUTTER, rows = pr * ROWS + (pr - 1) * VGUTTER;
+      const f = fit(cols, rows, list, pc, fits);
+      if (!best || f.u > best.u * 1.02) best = { pc, pr, cols, rows, ...f };
+    }
+    roomy = n === 1 || best.u * TEXT_SCALE >= Math.max(MIN_CELL.devicePx, MIN_CELL.cssPx * dpr);
+    return best;
+  };
+  // Where the cables box would make the page fall back to one machine at a time, it takes more rows from
+  // the network strip (the Z13's has them; that helps where the box is under its pane alone). If that is
+  // not enough, all machines are shown without the box; it stays in the view of its machine alone.
+  let best;
+  for (const fits of [BOX_FITS, [[11, 11]], []]) {
+    best = arrange(fits);
+    if (roomy || !best.box) break;
   }
-  roomy = n === 1 || best.u * TEXT_SCALE >= Math.max(MIN_CELL.devicePx, MIN_CELL.cssPx * dpr);
   if (focus !== null && !order.includes(focus)) focus = null;
   single = n > 1 && (focus !== null || !roomy);
   if (focus !== null) idx = order.indexOf(focus);
   if (idx >= n) idx = 0;
   let cols = best.cols, rows = best.rows;
   grid = { pc: best.pc, pr: best.pr };
-  if (single) { cols = COLS; rows = ROWS; grid = { pc: 1, pr: 1 }; }
-  u = fit(cols, rows);
+  if (single) {
+    cols = COLS; rows = ROWS; grid = { pc: 1, pr: 1 };
+    best = fit(cols, rows, list.slice(idx, idx + 1), 1, BOX_FITS);
+  }
+  u = best.u;
+  cables = best.box;
   wt = u * TEXT_SCALE;
   wg = u * WG;
   // Rows fill the height exactly (up to MAX_ROW units). Sizes are fractional; every edge is
@@ -568,8 +638,14 @@ function requestDraw() {
   requestAnimationFrame(() => { drawQueued = false; if (running) draw(); });
 }
 
-// ---- Painter for one pane: ox is its left edge (unzoomed device pixels), oyRows its first row --
-let ox = 0, oyRows = 0, curFont = '';
+// ---- Painter for one pane: ox, oy is its top left corner, unzoomed device pixels ---------------
+let ox = 0, oy = 0, curFont = '';
+// Rows are h high; in a pane above the cables box, those from BOX_FROM on are lowH high (0: all are h).
+let lowH = 0;
+const lowRows = m => (cables && cables.ids.includes(m.id) ? cables.low * h : 0);
+const rowTop = r => (lowH && r > BOX_FROM ? BOX_FROM * h + (r - BOX_FROM) * lowH : r * h);
+// The row at a height in a pane whose lower rows are `low` high.
+const rowAt = (y, low) => (low && y > BOX_FROM * h ? BOX_FROM + (y - BOX_FROM * h) / low : y / h);
 // Unzoomed x of column c in a pane: text cells, the graph's columns, then text cells again.
 function colX(c) {
   if (c <= GX) return c * wt;
@@ -579,10 +655,10 @@ function colX(c) {
 const sx = x => Math.round(zs * (cx0 + x) + ztx); // unzoomed position -> canvas pixel
 const sy = y => Math.round(zs * (cy0 + y) + zty);
 const X = c => sx(ox + colX(c));
-const Y = r => sy((oyRows + r) * h);
+const Y = r => sy(oy + rowTop(r));
 // Sizes on the canvas, zoom included.
 const cellPx = () => wt * zs;                            // one character
-const rowPx = () => h * zs;                              // one row
+const rowPx = r => (lowH && r >= BOX_FROM ? lowH : h) * zs; // row r
 const fontPxZ = () => fontPx * zs;
 const lineW = () => Math.max(1, Math.round(u * zs / 8)); // 1 px at the design's size
 const barH = () => Math.round(0.9 * fontPxZ());          // 12 px at the design's size
@@ -607,7 +683,7 @@ function textAt(x, row, s, color, bold) {
   if (!s) return;
   font(bold);
   ctx.fillStyle = color;
-  ctx.fillText(s, Math.round(x), RY(row) + Math.round((rowPx() / 2 + 0.36 * fontPxZ()) * rk())); // baseline of a centred line
+  ctx.fillText(s, Math.round(x), RY(row) + Math.round((rowPx(row) / 2 + 0.36 * fontPxZ()) * rk())); // baseline of a centred line
 }
 function text(col, row, s, color, bold) { textAt(RXL(col), row, s, color, bold); }
 // Text ending at column `end`.
@@ -620,7 +696,7 @@ function fit(used, ...variants) {
 // A 12 px bar (at the design's size) from canvas x0 to x1 in row r; segments are [fraction, colour].
 function barAt(x0, x1, r, segs, track) {
   x0 = Math.round(x0); x1 = Math.round(x1);
-  const bh = Math.round(barH() * rk()), y0 = RY(r) + Math.round((rowPx() * rk() - bh) / 2), y1 = y0 + bh;
+  const bh = Math.round(barH() * rk()), y0 = RY(r) + Math.round((rowPx(r) * rk() - bh) / 2), y1 = y0 + bh;
   rect(x0, y0, x1, y1, track || C.track);
   let x = x0;
   for (const [f, color] of segs) {
@@ -722,7 +798,7 @@ function drawPane(m, now) {
 
   drawHeader(m, info, s, now, offline);
   drawAxis(3, true);
-  drawAxis(61, false);
+  drawAxis(L.end, false);
 
   // CPU heat strip: one half-height row per logical thread.
   const T = m.T, hasCpu = c => a.cpuCnt[c] > 0;
@@ -822,8 +898,8 @@ function drawPane(m, now) {
   ylabel(scaleTick(a.sNr), L.net + NR, L.net, L.net + NR);
 
   // Caption row: under each tick label, the time one column starting at that tick covers.
-  textR(GX - 1, 62, 'col =', C.dim);
-  for (let i = 0; i < COL_SPANS.length; i++) text(GX + TICKS[i][0] + 1, 62, COL_SPANS[i], C.dim);
+  textR(GX - 1, L.end + 1, 'col =', C.dim);
+  for (let i = 0; i < COL_SPANS.length; i++) text(GX + TICKS[i][0] + 1, L.end + 1, COL_SPANS[i], C.dim);
 
   // Readouts, dimmed while offline.
   ctx.globalAlpha = offline ? 0.45 : 1;
@@ -866,7 +942,7 @@ function drawHeader(m, info, s, now, offline) {
 }
 
 function drawAxis(row, top) {
-  const lw = lineW(), th = Math.round(rowPx() * 0.7);
+  const lw = lineW(), th = Math.round(rowPx(row) * 0.7);
   for (let i = 0; i < TICKS.length; i++) {
     const c = TICKS[i][0];
     let x = X(GX + c);
@@ -1075,7 +1151,131 @@ function drawNet(info, s, a, r0, rows) {
   }
 }
 
+// ---- Drawing the cables box ----------------------------------------------------------------------
+// Per cable one bar on each side of a zero line, both on one fixed scale, the link's speed: to the left
+// what this machine sends (its peer's pane is on the left), to the right what it receives. Solid is now
+// (the last second), the veil and its cap reach the hour's peak, as in the strips. A cable without a
+// live value has an empty track that says why.
+// Bits per second from bytes per second: "9.02" on the Gb/s scale, or with the unit it needs.
+const gbit = v => (v * 8 / 1e9).toFixed(v * 8 >= 9.995e9 ? 1 : 2);
+function bits(v) {
+  if (!isFinite(v)) return 'n/a';
+  const b = v * 8;
+  return b >= 99.5e6 ? gbit(v) + ' Gb/s' : b >= 0.95e6 ? Math.round(b / 1e6) + ' Mb/s' : b >= 950 ? Math.round(b / 1e3) + ' kb/s' : b > 0 ? Math.round(b) + ' b/s' : '0';
+}
+// The box's place on the unzoomed canvas, from the panes' corner.
+function cableRect() {
+  const { k, span, rows, low } = cables, col = k % grid.pc, pw = (COLS + GUTTER) * u;
+  const y1 = (Math.floor(k / grid.pc) * (ROWS + VGUTTER) + BOX_END) * h;
+  return { x0: col * pw + colX(1), x1: (col + span - 1) * pw + colX(REND), y0: y1 - rows * low * h, y1 };
+}
+function drawCables(m, now) {
+  const B = cableRect(), info = m.info || {}, links = info.links || [], s = m.last || {}, a = aggregated(m, now);
+  const offline = !m.lastT || now - m.lastT > OFFLINE_MS;
+  const wide = cables.span > 1; // two panes: also addresses and a readout column, under the second pane's
+  const lh = cables.low * h, cw = cellPx(), lw = lineW(), rise = 0.36 * fontPxZ(), end = cables.rows;
+  const bx = c => sx(B.x0 + c * wt), by = r => sy(B.y0 + r * lh); // cells and rows inside the box
+  const W = (B.x1 - B.x0) / wt, wd = str => glyphs(str) * cw;
+  // Text from canvas x on, centred on row position r (rows here are positions, not whole rows).
+  const put = (x, r, str, color, bold) => { font(bold); ctx.fillStyle = color; ctx.fillText(str, Math.round(x), by(r) + Math.round(rise)); };
+  // A triangle one cell wide in the theme's colour, pointing left (-1) or right (1).
+  const tri = (x, r, dir) => {
+    const y = by(r), back = x + (0.5 - 0.42 * dir) * cw;
+    ctx.fillStyle = LINK.main;
+    ctx.beginPath(); ctx.moveTo(back, y - rise); ctx.lineTo(back + 0.84 * dir * cw, y); ctx.lineTo(back, y + rise); ctx.fill();
+  };
+
+  ctx.strokeStyle = LINK.edge; ctx.lineWidth = 1.5 * lw;
+  const frame = [bx(0), by(0), bx(W) - bx(0), by(end) - by(0)];
+  ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(...frame, 0.7 * lh * zs); else ctx.rect(...frame); ctx.stroke();
+  put(bx(2), 1.5, 'USB4 cables', C.text, true);
+
+  // The plot: zero in the middle, full scale (the fastest link's speed, bits per second) at both ends.
+  // A little space on both sides of the zero line keeps the two directions apart. The right end is
+  // where the strips above end.
+  const p0 = wide ? 29.5 : 13, p1 = W - (wide ? REND - RX + 2 : 3), mid = (p0 + p1) / 2, half = (p1 - p0) / 2;
+  const top = Math.max(...links.map(l => l.link || 0)) || 10e9;
+  const zero = sx(B.x0 + mid * wt), gap = Math.max(2, Math.round(cw / 4)), len = half * wt * zs - gap;
+  // Canvas x of the fraction f (0..1) of the full scale to the left (dir -1) or right (1).
+  const xAt = (dir, f) => Math.round(zero + dir * (gap + Math.min(1, f) * len));
+  // The scale's line runs between the cables, with a row of text on either side of it.
+  const axis = (end + 2) / 2, thick = 0.47 * (end - axis), off = 1.45 + thick / 2;
+
+  // What each side means.
+  const peer = (machines.get(LINK_PEER[m.id]) || {}).name || 'other computer';
+  const ends = m.name + ' and ' + peer;
+  const head = 'transfer direction', toPeer = 'to ' + peer, toHere = 'to ' + m.name, hw = wd(head) / 2 + 3 * cw;
+  put(zero - wd(head) / 2, 1.5, head, C.dim);
+  put(zero - hw - wd(toPeer), 1.5, toPeer, C.text); tri(zero - hw - wd(toPeer) - 2 * cw, 1.5, -1);
+  put(zero + hw, 1.5, toHere, C.text); tri(zero + hw + wd(toHere) + cw, 1.5, 1);
+  if (wide) {
+    if (bx(15) + wd(ends) < zero - hw - wd(toPeer) - 3 * cw) put(bx(15), 1.5, ends, C.dim);
+    put(bx(W - (REND - RX)), 1.5, 'last hour', C.dim);
+  }
+
+  ctx.globalAlpha = offline ? 0.45 : 1;
+  links.slice(0, 2).forEach((l, k) => {
+    const r = axis + (k ? off : -off), y0 = by(r - thick / 2), y1 = by(r + thick / 2);
+    const ls = (s.l && s.l[k]) || {}, up = !offline && ls.r != null && ls.t != null, sum = a.lk[k];
+    const state = offline ? m.name + ' offline, no data' : up ? '' : 'not connected';
+    const speed = l.link ? 'link ' + +(l.link / 1e9).toFixed(1) + ' Gb/s' : '', about = wide && l.name ? [l.addr, speed].filter(Boolean).join(' · ') : '';
+    put(bx(2), about ? r - 0.55 : r, 'Cable ' + (k ? 'two' : 'one'), C.text, true);
+    if (about) put(bx(2), r + 0.55, about, C.dim);
+    for (const [dir, v, pk] of [[-1, num(ls.t), sum.peakT], [1, num(ls.r), sum.peakR]]) {
+      // A piece of the bar from f0 to f1 of the full scale.
+      const seg = (f0, f1, color) => { const e0 = xAt(dir, f0), e1 = xAt(dir, f1); if (e0 !== e1) rect(Math.min(e0, e1), y0, Math.max(e0, e1), y1, color); };
+      seg(0, 1, LINK.track);
+      if (!up) continue;
+      const f = Math.min(1, v * 8 / top), p = Math.min(1, Math.max(f, pk * 8 / top || 0));
+      for (let q = 0; q < 10; q++) { // a step per tenth of the scale, brighter with distance from zero
+        const f0 = q / 10, f1 = (q + 1) / 10;
+        if (f > f0) seg(f0, Math.min(f, f1), RAMP.link[6 + q]);
+        if (p > Math.max(f, f0)) seg(Math.max(f, f0), Math.min(p, f1), VEIL.link[6 + q]);
+      }
+      const tip = Math.abs(xAt(dir, f) - zero), far = Math.abs(xAt(dir, p) - zero);
+      if (far > tip) rect(dir < 0 ? zero - far : zero + far - 2 * lw, y0, dir < 0 ? zero - far + 2 * lw : zero + far, y1, CAP.link[Math.min(15, 6 + Math.floor(10 * p))]);
+      // The value: past the bar's tip if it fits before the peak's cap (or the track's end), else inside
+      // the bar if that is long and bright enough to read it there, else past the cap.
+      const str = !wide && v * 8 >= 99.5e6 ? gbit(v) : bits(v), w = wd(str);
+      const room = (far > tip ? far : gap + len) - tip, inside = room < w + 2 * cw && f > 0.35 && tip > gap + w + 2 * cw;
+      const x = inside ? tip - cw - w : (room < w + 2 * cw && far > tip ? far : tip) + cw;
+      put(dir < 0 ? zero - x - w : zero + x, r, str, inside ? C.page : v > 0 ? C.text : C.dim, v > 0);
+    }
+    if (state) { ctx.globalAlpha = 1; put(zero + gap + cw, r, state, C.text); ctx.globalAlpha = offline ? 0.45 : 1; }
+    if (wide) { // the hour's peak and total, each way
+      const both = (row, label, left, right) => {
+        const x = bx(W - 2) - wd(right);
+        put(bx(W - (REND - RX)), row, label, C.dim);
+        put(x, row, right, C.dim); tri(x - 2 * cw, row, 1);
+        put(x - 3 * cw - wd(left), row, left, C.dim); tri(x - 5 * cw - wd(left), row, -1);
+      };
+      const moved = (pk, v) => (isFinite(pk) ? size(v) : 'n/a'); // no sample, no total
+      both(r - 0.55, 'peak', bits(sum.peakT), bits(sum.peakR));
+      both(r + 0.55, 'moved', moved(sum.peakT, sum.sumT), moved(sum.peakR, sum.sumR));
+    }
+  });
+  ctx.globalAlpha = 1;
+
+  // The cross: the zero line, and the scale between the cables.
+  const ay = by(axis), zx = zero - (lw >> 1);
+  const left = xAt(-1, 1), right = xAt(1, 1);
+  rect(left, ay, right, ay + lw, C.tick);
+  rect(zx, by(2.2), zx + lw, by(end - 0.8), C.tick);
+  for (let q = -5; q <= 5; q++) {
+    if (!q) continue;
+    const x = xAt(Math.sign(q), Math.abs(q) / 5), n = String(+(Math.abs(q) / 5 * top / 1e9).toFixed(1)), x0 = q > 0 ? x - lw : x;
+    rect(x0, ay, x0 + lw, ay + Math.round(0.35 * lh * zs), C.tick);
+    put(Math.min(right - wd(n), Math.max(left, x - wd(n) / 2)), axis + 0.78, n, C.dim);
+  }
+  put(right - wd('Gb/s'), axis - 0.75, 'Gb/s', C.dim);
+}
+
 // ---- Frame -----------------------------------------------------------------------------------
+// The machines on screen, in pane order.
+function shownMachines() {
+  const list = order.map(id => machines.get(id)).filter(Boolean);
+  return single && list.length ? [list[Math.min(idx, list.length - 1)]] : list;
+}
 function draw() {
   if (layoutDirty) layout();
   const now = hubNow();
@@ -1083,22 +1283,23 @@ function draw() {
   ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.textBaseline = 'alphabetic';
   curFont = '';
-  const list = order.map(id => machines.get(id)).filter(Boolean);
+  ox = 0; oy = 0; lowH = 0;
+  const list = order.map(id => machines.get(id)).filter(Boolean), shown = shownMachines();
   if (!list.length) {
-    ox = 0; oyRows = 0;
     text(1, 1, 'btop hub', C.text, true);
     text(1, 3, 'No machines yet. Install an agent on each machine (see the README).', C.dim);
     return;
   }
-  const shown = single ? [list[Math.min(idx, list.length - 1)]] : list;
   shown.forEach((m, k) => {
     ox = (k % grid.pc) * (COLS + GUTTER) * u;
-    oyRows = Math.floor(k / grid.pc) * (ROWS + VGUTTER);
-    if (sx(ox + COLS * u) < 0 || sx(ox) > cv.width || Y(ROWS) < 0 || Y(0) > cv.height) return; // zoomed out of view
+    oy = Math.floor(k / grid.pc) * (ROWS + VGUTTER) * h;
+    if (sx(ox + COLS * u) < 0 || sx(ox) > cv.width || sy(oy + ROWS * h) < 0 || sy(oy) > cv.height) return; // zoomed out of view
+    lowH = lowRows(m);
     drawPane(m, now);
   });
+  ox = 0; oy = 0; lowH = 0;
+  if (cables && shown[cables.k]) drawCables(shown[cables.k], now);
   if (single) { // dots in the bottom margin row: there are more machines
-    ox = 0; oyRows = 0;
     const n = list.length, x0 = sx(COLS * u / 2) - (2 * n - 1) * cellPx() / 2;
     for (let k = 0; k < n; k++) textAt(x0 + 2 * k * cellPx(), ROWS - 1, '■', k === idx ? C.text : C.rule);
   }
@@ -1134,6 +1335,7 @@ const redraw = () => { layoutDirty = true; if (running) draw(); };
 window.btophubState = () => ({
   single, roomy, focus, idx, grid: { ...grid }, order: [...order],
   cell: { u: +u.toFixed(3), text: +wt.toFixed(3), graph: +wg.toFixed(3), h: +h.toFixed(3) },
+  cables: cables ? { ...cables, rect: cableRect() } : null,
   origin: { x: cx0, y: cy0 }, zoom: { s: +zs.toFixed(3), x: Math.round(ztx), y: Math.round(zty) },
   detail: detail ? { id: detail.id, kind: detail.kind, g: detail.g, span: detailSpan } : null,
 });
@@ -1163,18 +1365,21 @@ function canvasPoint(clientX, clientY) {
   return [(clientX - r.left) * cv.width / r.width, (clientY - r.top) * cv.height / r.height];
 }
 // Which machine and which part of its pane is under a point (client coordinates), or null:
-// {m, kind, g}, kind being 'header', 'cpu', 'gpu' (g says which), 'mem', 'disk', 'net' or null.
+// {m, kind, g}, kind being 'header', 'cpu', 'gpu' (g says which), 'mem', 'disk', 'net', 'links' or null.
 function hitAt(clientX, clientY) {
   const p = canvasPoint(clientX, clientY);
   if (!p) return null;
   const x = (p[0] - ztx) / zs - cx0, y = (p[1] - zty) / zs - cy0; // unzoomed, from the panes' corner
-  const pw = (COLS + GUTTER) * u, pcol = Math.floor(x / pw), row = Math.floor(y / h);
-  if (x < 0 || row < 0 || pcol >= grid.pc || x - pcol * pw >= COLS * u) return null;
-  const r = row % (ROWS + VGUTTER);
-  if (r >= ROWS) return null;
-  const list = order.map(id => machines.get(id)).filter(Boolean);
-  const m = single ? list[Math.min(idx, list.length - 1)] : list[Math.floor(row / (ROWS + VGUTTER)) * grid.pc + pcol];
-  return m ? { m, ...partAt(m, r) } : null;
+  const pw = (COLS + GUTTER) * u, ph = (ROWS + VGUTTER) * h, pcol = Math.floor(x / pw), prow = Math.floor(y / ph);
+  const list = shownMachines();
+  if (cables && list[cables.k]) {
+    const B = cableRect();
+    if (x >= B.x0 && x < B.x1 && y >= B.y0 && y < B.y1) return { m: list[cables.k], kind: 'links' };
+  }
+  const top = prow * ph;
+  if (x < 0 || y < 0 || pcol >= grid.pc || x - pcol * pw >= COLS * u || y - top >= ROWS * h) return null;
+  const m = list[prow * grid.pc + pcol];
+  return m ? { m, ...partAt(m, Math.floor(rowAt(y - top, lowRows(m)))) } : null;
 }
 // The part of a pane at row r: the whole width of a section, graph and readout alike.
 function partAt(m, r) {
@@ -1184,7 +1389,7 @@ function partAt(m, r) {
   for (const G of L.gpus) if (r >= G.top && r < G.top + G.h) return { kind: 'gpu', g: G.g };
   if (r >= L.mem && r < L.mem + L.memH) return { kind: 'mem' };
   if (r >= L.disk && r < L.disk + L.diskH) return { kind: 'disk' };
-  if (r >= L.net && r < 62) return { kind: 'net' };
+  if (r >= L.net && r <= L.end) return { kind: 'net' };
   return { kind: null };
 }
 
@@ -1376,12 +1581,31 @@ const DETAIL = {
     const sub = [n.desc, n.kind, n.addr, n.link ? link(n.link).replace('link ', '') + ' link' : ''].filter(Boolean).join(' · ');
     return { title: 'Network ' + (n.name || ''), sub, rows, strips };
   },
+  links(m, info, s, i0) {
+    const peer = (machines.get(LINK_PEER[m.id]) || {}).name || 'other computer';
+    const rows = [], strips = [];
+    (info.links || []).forEach((l, k) => {
+      const name = 'cable ' + (k ? k > 1 ? k + 1 : 'two' : 'one'), ls = (s.l && s.l[k]) || {};
+      const speed = l.link ? +(l.link / 1e9).toFixed(1) + ' Gb/s link' : '';
+      const tx = over(m, i0, i => m.lkt[k][i]), rx = over(m, i0, i => m.lkr[k][i]);
+      rows.push([name, ls.r == null ? 'not connected' : [l.name, l.addr, speed].filter(Boolean).join(' · '), '', '']);
+      for (const [to, v, st, a] of [[peer, ls.t, tx, m.lkt[k]], [m.name, ls.r, rx, m.lkr[k]]]) {
+        rows.push([`${name} to ${to}`, bits(num(v)), bits(st.avg), bits(st.max)]);
+        rows.push([`moved in the last ${spanText()}`, st.n ? size(st.sum) : 'n/a', '', '']);
+        if (st.n) strips.push({ label: `${name} to ${to}`, max: st.max * 8, scale: 'zero', ramp: 'link', get: i => a[i] * 8, fmt: v => bits(v / 8) });
+      }
+    });
+    // One scale for all, so that their heights compare; at least 1 Mb/s.
+    const floor = Math.max(1e6, ...strips.map(q => q.max));
+    for (const q of strips) q.floor = floor;
+    return { title: 'USB4 cables', sub: `between ${m.name} and ${peer}, as counted by ${m.name}'s network interfaces`, rows, strips };
+  },
 };
 
 function renderDetail() {
   if (!detail) return;
   const m = machines.get(detail.id);
-  if (!m || (detail.kind === 'gpu' && detail.g >= m.G)) { closeDetail(); return; }
+  if (!m || (detail.kind === 'gpu' && detail.g >= m.G) || (detail.kind === 'links' && !m.K)) { closeDetail(); return; }
   const now = hubNow(), from = now - detailSpan * 1000, i0 = firstAt(m, from);
   const spec = DETAIL[detail.kind](m, m.info || {}, m.last || {}, i0, detail.g);
   const offline = !m.lastT || now - m.lastT > OFFLINE_MS;
@@ -1498,7 +1722,7 @@ function drawStripCols(g, st, ci, ncol, xAt, top, bh, lw) {
     for (let i = ci[0]; i < ci[ncol]; i++) { const v = st.get(i); if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; } }
     if (!(mx >= mn)) { mn = 0; mx = 1; }
     if (st.scale === 'rate') hi = rateCeil(mx);
-    else if (st.scale === 'zero') hi = niceUp(mx);
+    else if (st.scale === 'zero') hi = niceUp(Math.max(mx, st.floor || 0));
     else { lo = Math.floor(mn / 10) * 10; hi = Math.max(lo + 10, Math.ceil(mx / 10) * 10); }
     norm = v => (v - lo) / (hi - lo);
     range = (lo ? st.fmt(lo) : '0') + ' to ' + st.fmt(hi);

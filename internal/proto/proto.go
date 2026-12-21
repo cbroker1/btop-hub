@@ -55,6 +55,7 @@ type Info struct {
 	Battery      bool       `json:"battery,omitempty"` // machine has a battery
 	GPUs         []GPUInfo  `json:"gpus,omitempty"`    // shown GPUs, primary first; same order as Sample.GPU
 	Net          NetInfo    `json:"net"`
+	Links        []LinkInfo `json:"links,omitempty"` // USB4 ports, once a cable to another computer was seen (Linux)
 	Disk         DiskInfo   `json:"disk"`
 	Disks        []DiskInfo `json:"disks,omitempty"` // every physical disk, the system disk first (Linux)
 	BootTime     int64      `json:"boot,omitempty"`  // agent wall clock unix ms
@@ -89,6 +90,20 @@ type NetInfo struct {
 	Addr    string `json:"addr,omitempty"` // IPv4 address
 	Kind    string `json:"kind,omitempty"` // "wired", "wireless", "loopback", "virtual"
 	LinkBps int64  `json:"link,omitempty"` // link speed in bits per second, 0 if unknown
+}
+
+// LinkInfo describes one USB4 port and the network link over its cable to another computer. Info.Links
+// lists the ports in a fixed order; a port without a cable keeps its place, as an entry without a name.
+type LinkInfo struct {
+	Name    string `json:"name,omitempty"` // interface, e.g. "thunderbolt1"; "" while no cable is connected
+	Addr    string `json:"addr,omitempty"` // IPv4 address
+	LinkBps int64  `json:"link,omitempty"` // link speed in bits per second, 0 if unknown; without a cable the last known one
+}
+
+// LinkRate is one USB4 link's throughput in a Sample; empty while no cable is connected.
+type LinkRate struct {
+	Rx *int64 `json:"r,omitempty"` // bytes/s, from the other computer
+	Tx *int64 `json:"t,omitempty"` // bytes/s, to the other computer
 }
 
 // DiskInfo describes the system volume shown in the disk readout.
@@ -138,6 +153,8 @@ type Sample struct {
 	NetTx      *int64 `json:"nt,omitempty"`  // bytes/s
 	NetRxTotal *int64 `json:"nrt,omitempty"` // interface counter, bytes
 	NetTxTotal *int64 `json:"ntt,omitempty"`
+
+	Links []LinkRate `json:"l,omitempty"` // per USB4 port, same order as Info.Links
 
 	Battery  *int   `json:"b,omitempty"`  // percent
 	BatState int    `json:"bs,omitempty"` // see Bat*
@@ -195,6 +212,7 @@ func ValidID(id string) bool { return idRE.MatchString(id) }
 const (
 	MaxThreads   = 512
 	MaxGPUs      = 8
+	MaxLinks     = 8
 	MaxNameLen   = 48
 	MaxStringLen = 128
 	MaxLineBytes = 64 << 10
@@ -216,7 +234,7 @@ func (h *Hello) Validate() error {
 
 // Validate checks info for sane sizes.
 func (i *Info) Validate() error {
-	if i.Threads < 0 || i.Threads > MaxThreads || len(i.GPUs) > MaxGPUs {
+	if i.Threads < 0 || i.Threads > MaxThreads || len(i.GPUs) > MaxGPUs || len(i.Links) > MaxLinks {
 		return errors.New("info out of range")
 	}
 	for _, s := range []string{i.OS, i.OSName, i.Hostname, i.CPUModel, i.CPUThrottle, i.SwapLabel, i.Net.Name, i.Net.Desc, i.Net.Addr, i.Net.Kind, i.Disk.Label, i.Disk.Model, i.Disk.Bus} {
@@ -229,12 +247,17 @@ func (i *Info) Validate() error {
 			return errors.New("gpu string too long")
 		}
 	}
+	for _, l := range i.Links {
+		if len(l.Name) > MaxStringLen || len(l.Addr) > MaxStringLen {
+			return errors.New("link string too long")
+		}
+	}
 	return nil
 }
 
 // Validate checks a sample against the machine's info.
 func (s *Sample) Validate(info *Info) error {
-	if len(s.CPU) > MaxThreads || len(s.GPU) > MaxGPUs || len(s.Load) > 3 {
+	if len(s.CPU) > MaxThreads || len(s.GPU) > MaxGPUs || len(s.Links) > MaxLinks || len(s.Load) > 3 {
 		return errors.New("sample out of range")
 	}
 	for _, v := range s.CPU {

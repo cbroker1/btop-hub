@@ -192,6 +192,19 @@ on each machine with the new URL (it upgrades in place), or edit `"hub"` in its 
   holds still while the data scrolls. A spike shorter than that and above the scale stops at the strip's edge,
   and the readout's "peak" line has its value. The detail overlay's charts scale to the highest one-second value
   in the span instead, so nothing there is cut off.
+- **USB4 cables.** A Linux machine networked over USB4 or Thunderbolt cables to another computer (here the Z13, with
+  two cables to the gaming rig) gets a box at the bottom of its pane and of the pane to its right. Each cable has a
+  bar on either side of the zero line: to the left what this machine sends, to the right what it receives, in gigabits
+  per second, all on one fixed scale, the speed of the fastest link. Solid is the last second; the veil and its cap
+  reach the hour's peak, which the readout beside it repeats together with the bytes moved in that hour. Cable one and
+  cable two are the machine's first and second USB4 port with whatever cable is in it, whichever interface name the
+  kernel gave it, so they keep their places after a restart or a re-plug. A port without a cable has an empty track
+  that says "not connected". The box appears once the agent has seen a cable and stays until the agent restarts
+  without one. The two panes above it make room with lower rows from the GPUs down and a shorter network strip; in a
+  window lower than 16:9 (a browser on a 16:9 monitor that is not in full screen) the strip gives up five rows, and
+  the GPU rig's readout its `scale` line; the strip's axis still shows the scale. In a window so low that the box
+  would leave the text too small to show all machines, they are shown without it; the machine alone always has it.
+  `LINK_PEER` in `web/app.js` names the machine at the other end.
 - **No data** (before boot, asleep, agent stopped) is left blank in the page colour with a thin rule at its edge;
   it is never drawn as zero. A real zero (a mean under one eighth of a row) is a thin grey line at the baseline. A pane whose agent has been silent for 5 s says "offline, last seen ..." and dims its
   readouts.
@@ -226,7 +239,7 @@ on each machine with the new URL (it upgrades in place), or edit `"hub"` in its 
   wheel. Double-tap or double-click, pinch back out, or press Esc or 0 to return to the whole view. While zoomed,
   a single tap waits a moment (in case it's a double tap) before opening details, and the header doesn't switch
   to one machine.
-- **Details.** Tap or click any part of a pane (the CPU, a GPU, memory, disk or network: graph or readout) for an
+- **Details.** Tap or click any part of a pane (the CPU, a GPU, memory, disk, network or the USB4 cables: graph or readout) for an
   overlay with everything the agent reports for that device: the values now, the average and peak over the last
   10 minutes or hour, every CPU thread, and charts of that span at one second per sample, including series the
   panes don't draw (CPU clock and temperature, GPU temperature, power and core and memory clocks, bytes read and
@@ -274,7 +287,8 @@ curl -fsSLo btop-agent http://192.168.1.74:28677/dist/btop-agent-linux-amd64 && 
 - **Hub → page.** `/api/history` returns the hour; `/api/stream` (server-sent events) pushes each new sample. The
   page aggregates the 1-second samples into the 80 columns, redraws once a second, and stops (closing the stream)
   while its tab is hidden.
-- **Sources.** Linux: `/proc/stat`, `/proc/meminfo`, `/proc/diskstats`, `/sys/class/net`, k10temp, NVIDIA's NVML, and
+- **Sources.** Linux: `/proc/stat`, `/proc/meminfo`, `/proc/diskstats`, `/sys/class/net`, for USB4 cables the ports under
+  `/sys/bus/thunderbolt` and the counters of their `thunderbolt-net` interfaces, k10temp, NVIDIA's NVML, and
   the amdgpu sysfs files (`gpu_busy_percent`, `mem_info_vram_*` and on an APU `mem_info_gtt_*`, hwmon `temp1_input`,
   `power1_input` (else `power1_average`), `freq1_input`; `gpu_metrics` header, libdrm's `amdgpu.ids`).
   Windows: per-processor times from `NtQuerySystemInformation`, memory and page-file counters, PDH counters for disk

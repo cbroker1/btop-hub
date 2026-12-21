@@ -127,6 +127,36 @@ func TestUplinkBackfillLiveResume(t *testing.T) {
 	}
 }
 
+// USB4 cables reach the page: the ports in the machine's info, also when the first cable turns up only
+// while connected, and the rates in each sample, with an empty entry for a port without a cable.
+func TestCablesReachThePage(t *testing.T) {
+	h, ts := newTestServer(t)
+	ring := agent.NewRing(10)
+	hello := proto.Hello{ID: "tablet", Name: "Tablet", Instance: "inst-1", Agent: proto.Version,
+		Info: proto.Info{OS: "linux", Threads: 1}}
+	up := agent.NewUplink(ts.URL, h.token, hello, ring)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go up.Run(ctx)
+	ring.Add(proto.Sample{T: time.Now().UnixMilli(), CPU: []uint16{1}})
+	waitFor(t, "a sample without cables", func() bool { return countSamples(t, ts.URL) == 1 })
+
+	info := hello.Info
+	info.Links = []proto.LinkInfo{{Name: "thunderbolt1", Addr: "10.0.1.2", LinkBps: 10_000_000_000}, {}}
+	up.SetInfo(info)
+	ring.Add(proto.Sample{T: time.Now().UnixMilli(), CPU: []uint16{1}, Links: []proto.LinkRate{{Rx: proto.I64(5), Tx: proto.I64(0)}, {}}})
+	waitFor(t, "the cables", func() bool {
+		resp, err := http.Get(ts.URL + "/api/history")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return strings.Contains(string(body), `"links":[{"name":"thunderbolt1","addr":"10.0.1.2","link":10000000000},{}]`) &&
+			strings.Contains(string(body), `"l":[{"r":5,"t":0},{}]`)
+	})
+}
+
 func TestRejectsBadTokenAndForeignSources(t *testing.T) {
 	_, ts := newTestServer(t)
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/agent/stream", strings.NewReader("{}\n"))

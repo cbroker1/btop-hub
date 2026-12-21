@@ -48,7 +48,7 @@ type Sim struct {
 
 // episode is a burst of activity.
 type episode struct {
-	kind       int // 0 all-core burst, 1 one pinned thread, 2 gaming, 3 io burst, 4 download
+	kind       int // 0 all-core burst, 1 one pinned thread, 2 gaming, 3 io burst, 4 download, 5 USB4 cable
 	start, end time.Time
 	level      float64
 	thread     int
@@ -70,6 +70,8 @@ func NewSim(profile string, opts SimOptions, now time.Time) (*Sim, error) {
 			Cores: 16, Threads: 32, MemTotal: 316 * gib / 10, SwapLabel: "page file", Battery: true,
 			GPUs: []proto.GPUInfo{{Name: "Radeon 8060S", Vendor: "amd", MemTotal: 96 * gib, Integrated: true}},
 			Net:  proto.NetInfo{Name: "Wi-Fi", Desc: "MediaTek Wi-Fi 7", Addr: "192.168.1.47", Kind: "wireless", LinkBps: 2_400_000_000},
+			Links: []proto.LinkInfo{{Name: "thunderbolt1", Addr: "10.0.1.2", LinkBps: 10_000_000_000},
+				{Name: "thunderbolt0", Addr: "10.0.2.2", LinkBps: 10_000_000_000}},
 			Disk: proto.DiskInfo{Label: "C:", Bus: "NVMe"}}
 	case "gaming-rig":
 		s.info = proto.Info{OS: "windows", OSName: "Windows 11 IoT Enterprise LTSC 2024", Hostname: "GAMING", CPUModel: "Ryzen 9 9950X3D",
@@ -127,6 +129,9 @@ func (s *Sim) plan(now time.Time) {
 	}
 	add(3, 4*time.Minute, 5*time.Second, 90*time.Second, 0, 1) // disk bursts
 	add(4, 7*time.Minute, 10*time.Second, 3*time.Minute, 0, 1) // downloads
+	if len(s.info.Links) > 0 {
+		add(5, 5*time.Minute, 10*time.Second, 90*time.Second, 0.2, 0.9) // copies over the cables
+	}
 	sort.Slice(s.eps, func(a, b int) bool { return s.eps[a].start.Before(s.eps[b].start) })
 }
 
@@ -167,6 +172,10 @@ func (s *Sim) Collect(now time.Time) proto.Sample {
 	cpu := make([]float64, n)
 	gpu := 0.0
 	gaming, ioBurst, dl := 0.0, 0.0, 0.0
+	cable := make([]proto.LinkRate, len(s.info.Links))
+	for i := range cable {
+		cable[i] = proto.LinkRate{Rx: proto.I64(0), Tx: proto.I64(0)}
+	}
 	for i := range cpu {
 		cpu[i] = 0.01 + 0.03*noise(ts, i)
 		if noise(ts/7, i+100) > 0.97 {
@@ -194,6 +203,14 @@ func (s *Sim) Collect(now time.Time) proto.Sample {
 			ioBurst = math.Max(ioBurst, 0.3+0.7*noise(ts/3, 11))
 		case 4:
 			dl = math.Max(dl, 0.4+0.6*noise(ts/5, 13))
+		case 5: // one direction on one cable, at a share of its speed
+			i := e.thread % len(cable)
+			v := proto.I64(int64(e.level * (0.97 + 0.03*noise(ts, 47+i)) * float64(s.info.Links[i].LinkBps) / 8))
+			if e.thread/len(cable)%2 == 0 {
+				cable[i].Tx = v
+			} else {
+				cable[i].Rx = v
+			}
 		}
 	}
 	smp.CPU = make([]uint16, n)
@@ -308,6 +325,9 @@ func (s *Sim) Collect(now time.Time) proto.Sample {
 	s.txTot += tx * dt
 	smp.NetRx, smp.NetTx = proto.I64(int64(rx)), proto.I64(int64(tx))
 	smp.NetRxTotal, smp.NetTxTotal = proto.I64(int64(11.9e9+s.rxTot)), proto.I64(int64(1.7e9+s.txTot))
+	if len(cable) > 0 {
+		smp.Links = cable
+	}
 
 	if s.info.Battery {
 		p := 79 - int(now.Sub(s.boot).Minutes()/60)%20

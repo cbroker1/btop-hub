@@ -43,6 +43,12 @@ func TestSim(t *testing.T) {
 		if len(sa.GPU) != len(a.Info().GPUs) {
 			t.Errorf("%s: gpu count mismatch", p)
 		}
+		if len(sa.Links) != len(a.Info().Links) || (p == "z13") != (len(sa.Links) == 2) {
+			t.Errorf("%s: %d cables in the sample, %d in the info; only the z13 has two", p, len(sa.Links), len(a.Info().Links))
+		}
+		if info := a.Info(); info.Validate() != nil || sa.Validate(&info) != nil {
+			t.Errorf("%s: the hub would refuse this machine", p)
+		}
 		if !a.Info().HasTemp && sa.CPUTemp != nil {
 			t.Errorf("%s: reports a CPU temperature without a sensor", p)
 		}

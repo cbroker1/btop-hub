@@ -55,6 +55,11 @@ type linux struct {
 	prevTx     uint64
 	havePrevNt bool
 
+	links     []usb4Port // see links_linux.go
+	linkInfo  []proto.LinkInfo
+	linksAt   time.Time
+	prevLinks []linkCounters
+
 	nv     *Nvidia
 	nvN    int // NVIDIA GPUs at start; AMD samples follow them
 	amd    []amdGPU
@@ -144,6 +149,7 @@ func New() (Collector, error) {
 	c.findAPULimits()
 	c.refreshDisks(time.Now())
 	c.refreshNet(time.Now())
+	c.refreshLinks(time.Now())
 	c.refreshInfo(time.Now())
 	return c, nil
 }
@@ -361,11 +367,13 @@ func (c *linux) findGPUs() {
 	}
 }
 
-// Files the AMD discovery reads besides sysfs; variables so tests can point them at fixtures.
+// Files the AMD discovery reads besides its own sysfs folders, and the root of sysfs for the network;
+// variables so tests can point them at fixtures.
 var (
 	amdgpuIDsPath  = "/usr/share/libdrm/amdgpu.ids" // libdrm's marketing names by PCI device and revision
 	hwmonClassPath = "/sys/class/hwmon"             // for fans other drivers report on a GPU's behalf
 	cpuinfoPath    = "/proc/cpuinfo"
+	sysfsRoot      = "/sys" // for USB4 cables and what describeNetIf reads
 )
 
 func findAMD() []amdGPU { return findAMDIn("/sys/class/drm") }
@@ -645,7 +653,7 @@ func (c *linux) refreshNet(now time.Time) {
 // describeNetIf reads one interface's kind, link speed, driver and first IPv4 address.
 func describeNetIf(name, kind string) proto.NetInfo {
 	ni := proto.NetInfo{Name: name, Kind: kind}
-	base := "/sys/class/net/" + name
+	base := filepath.Join(sysfsRoot, "class/net", name)
 	if ni.Kind == "" {
 		switch {
 		case exists(base + "/wireless"), exists(base + "/phy80211"):
@@ -724,6 +732,7 @@ func (c *linux) refreshInfo(now time.Time) {
 		info.GPUs = append(info.GPUs, a.info)
 	}
 	info.Net = c.netInfo
+	info.Links = c.linkInfo
 	info.Disk = rootDiskInfo()
 	info.Disks = allDisks(c.diskDevs)
 	if up, ok := c.uptime(); ok {
@@ -908,7 +917,10 @@ func (c *linux) Info() proto.Info {
 	if now.Sub(c.netAt) >= 10*time.Second {
 		c.refreshNet(now)
 	}
-	if now.Sub(c.infoAt) >= 10*time.Second || c.info.Net != c.netInfo {
+	if now.Sub(c.linksAt) >= 10*time.Second {
+		c.refreshLinks(now)
+	}
+	if now.Sub(c.infoAt) >= 10*time.Second || c.info.Net != c.netInfo || !slices.Equal(c.info.Links, c.linkInfo) {
 		c.refreshInfo(now)
 	}
 	return c.info
@@ -941,6 +953,7 @@ func (c *linux) Collect(now time.Time) proto.Sample {
 	c.timer.Measure("mem", func() { c.collectMem(&s) })
 	c.timer.Measure("disk", func() { c.collectDisk(&s, now, dt) })
 	c.timer.Measure("net", func() { c.collectNet(&s, now, dt) })
+	c.timer.Measure("links", func() { c.collectLinks(&s, now, dt) })
 	c.timer.Measure("gpu", func() { c.collectGPU(&s) })
 	c.timer.Measure("misc", func() { c.collectMisc(&s) })
 	return s

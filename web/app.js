@@ -1310,7 +1310,9 @@ let timer = 0, running = false, generation = 0;
 function tick() {
   if (!running) return;
   try { draw(); } catch (e) { console.error(e); }
-  try { renderDetail(); } catch (e) { console.error(e); }
+  // The timer is late by a few milliseconds, now more, now less. Drawn for the same place in every second, the detail
+  // chart moves by one second at a time all the same.
+  try { renderDetail(Math.floor(hubNow() / 1000) * 1000 + 40); } catch (e) { console.error(e); }
   const now = hubNow();
   timer = setTimeout(tick, 1000 - (now % 1000) + 40);
 }
@@ -1603,11 +1605,11 @@ const DETAIL = {
   },
 };
 
-function renderDetail() {
+function renderDetail(now = hubNow()) {
   if (!detail) return;
   const m = machines.get(detail.id);
   if (!m || (detail.kind === 'gpu' && detail.g >= m.G) || (detail.kind === 'links' && !m.K)) { closeDetail(); return; }
-  const now = hubNow(), from = now - detailSpan * 1000, i0 = firstAt(m, from);
+  const from = now - detailSpan * 1000, i0 = firstAt(m, from);
   const spec = DETAIL[detail.kind](m, m.info || {}, m.last || {}, i0, detail.g);
   const offline = !m.lastT || now - m.lastT > OFFLINE_MS;
   detailTitle.textContent = m.name + ' · ' + spec.title;
@@ -1665,14 +1667,22 @@ function drawDetailChart(m, spec, from, now) {
   g.fillRect(0, 0, W, H);
   g.font = `400 ${12 * dpr}px JBM`;
   g.textBaseline = 'alphabetic';
-  // Columns: one per device pixel, at most one per second; column c holds samples ci[c] .. ci[c+1].
-  const ncol = Math.max(1, Math.min(W, detailSpan)), ci = new Int32Array(ncol + 1);
-  for (let c = 0, i = firstAt(m, from); c <= ncol; c++) {
-    const tc = from + (now - from) * c / ncol;
-    while (i < m.n && m.t[i] < tc) i++;
-    ci[c] = i;
+  // Columns: one per device pixel, at most one per second; column c holds samples ci[c] .. ci[c+1]. Samples come once
+  // a second, now and then a little late. Where a column ends just then, the late one leaves its column blank although
+  // nothing is missing. So the edges may move by up to half a column, to where the fewest such blanks are left.
+  const ncol = Math.max(1, Math.min(W, detailSpan)), w = (now - from) / ncol;
+  let ci = null, fewest = Infinity;
+  for (const shift of [0, 0.25, -0.25, 0.5]) {
+    const e = new Int32Array(ncol + 1), t0 = from + shift * w;
+    let blanks = 0;
+    for (let c = 0, i = firstAt(m, t0); c <= ncol; c++) {
+      while (i < m.n && (c === ncol || m.t[i] < t0 + c * w)) i++;
+      e[c] = i;
+      // Blank between two samples less than 1.5 s apart: none is missing.
+      if (c && i === e[c - 1] && i > 0 && i < m.n && m.t[i] - m.t[i - 1] < 1500) blanks++;
+    }
+    if (blanks < fewest) { fewest = blanks; ci = e; }
   }
-  ci[ncol] = m.n;
   const xAt = c => Math.round(c * W / ncol);
   const step = detailSpan > 600 ? 900 : 120; // a guide every 15 or 2 minutes
   const lw = Math.max(1, Math.round(dpr));

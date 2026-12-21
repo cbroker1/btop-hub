@@ -263,7 +263,8 @@ func (h *Hub) handleAgentStream(w http.ResponseWriter, r *http.Request) {
 	log.Printf("agent %s (%q, %s) connected from %s; resuming after #%d", hello.ID, hello.Name, hello.Info.OS, r.RemoteAddr, have)
 	// The heartbeat below writes from a goroutine of its own. Once this handler returns, net/http
 	// finishes the response with the same buffers: by then a heartbeat under way must be done (its
-	// deadline is 10 s away at most) and no other may start. Deferred first, so it runs last.
+	// deadline is 10 s away at most) and no other may start. Deferred before the cleanup below, so
+	// it runs after it.
 	var wmu sync.Mutex
 	ended := false
 	defer func() {

@@ -252,7 +252,7 @@ function openStream() {
     const m = machines.get(j.id);
     if (!m || !sameShape(m.info, j.info)) { scheduleReload(); return; }
     m.name = j.name; m.info = j.info; m.connected = true;
-    layoutDirty = true; // a disk may have come or gone
+    layoutDirty = true; // a disk may have been mounted or unmounted, which changes the room for the cables box
   });
   es.addEventListener('status', e => { const j = JSON.parse(e.data); const m = machines.get(j.m); if (m) m.connected = j.connected; });
   es.addEventListener('reload', e => scheduleReload(JSON.parse(e.data).m));

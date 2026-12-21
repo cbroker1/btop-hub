@@ -204,7 +204,10 @@ on each machine with the new URL (it upgrades in place), or edit `"hub"` in its 
   window lower than 16:9 (a browser on a 16:9 monitor that is not in full screen) the strip gives up five rows, and
   the GPU rig's readout its `scale` line; the strip's axis still shows the scale. In a window so low that the box
   would leave the text too small to show all machines, they are shown without it; the machine alone always has it.
-  `LINK_PEER` in `web/app.js` names the machine at the other end.
+  The box has room for two cables: on a machine with more USB4 ports it shows the first two, and the details overlay
+  shows all. If several machines have such cables, the box is that of the first one in pane order; the others have
+  theirs when shown alone. Where the kernel does not report a link speed, the scale is 10 Gb/s. A box under a single
+  pane has no readout beside it. `LINK_PEER` in `web/app.js` names the machine at the other end.
 - **No data** (before boot, asleep, agent stopped) is left blank in the page colour with a thin rule at its edge;
   it is never drawn as zero. A real zero (a mean under one eighth of a row) is a thin grey line at the baseline. A pane whose agent has been silent for 5 s says "offline, last seen ..." and dims its
   readouts.
